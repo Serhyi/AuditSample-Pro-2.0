@@ -158,6 +158,16 @@ export interface SamplingResult {
     mad?: number;
   };
   benfordStats?: BenfordStats;
+  /** Grubbs test statistics for the untouched population (see statistics/grubbs.ts). */
+  grubbsStats?: {
+    testedCount: number;
+    mean: number;
+    sd: number;
+    firstG: number;
+    criticalValue: number;
+    alpha: number;
+    truncated: boolean;
+  };
 }
 
 export interface ProjectState {

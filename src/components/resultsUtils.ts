@@ -247,6 +247,37 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         subst = isUa
             ? `Критерії ризику: ${criteriaStr}\nn = ${byCriteria} (за критеріями) + ${byRandom} (випадкові) = ${results.samplingItems.length}`
             : `Risk criteria: ${criteriaStr}\nn = ${byCriteria} (by criteria) + ${byRandom} (random) = ${results.samplingItems.length}`;
+    } else if (config.method === 'Benford') {
+        const b = results.benfordStats;
+        vars[methodStr] = config.method;
+        if (b) {
+            const tested = b.digits.reduce((acc, d) => acc + d.count, 0);
+            vars[isUa ? 'Перевірено елементів:' : 'Items tested:'] = tested;
+            vars[isUa ? 'MAD:' : 'MAD:'] = `${b.mad.toFixed(4)} (${b.madInterpretation})`;
+            vars[isUa ? 'Хі-квадрат (df=8):' : 'Chi-square (df=8):'] =
+                `${b.chiSquare.toFixed(2)} ${b.isChiSqSignificant ? (isUa ? '> 15,507 — значуще' : '> 15.507 - significant') : (isUa ? '≤ 15,507' : '<= 15.507')}`;
+            const over = b.digits.filter(d => d.isAnomaly && d.direction === 'over').map(d => d.digit);
+            const under = b.digits.filter(d => d.isAnomaly && d.direction === 'under').map(d => d.digit);
+            vars[isUa ? 'Цифри понад норму (Z > 1,96):' : 'Over-represented digits (Z > 1.96):'] =
+                over.length > 0 ? over.join(', ') : (isUa ? 'немає' : 'none');
+            vars[isUa ? 'Цифри нижче норми:' : 'Under-represented digits:'] =
+                under.length > 0 ? under.join(', ') : (isUa ? 'немає' : 'none');
+
+            const table = b.digits
+                .map(d => `${d.digit}: ${(d.actualProp * 100).toFixed(2)}% ${isUa ? 'проти' : 'vs'} ${(d.expectedProp * 100).toFixed(2)}% (Z=${d.zScore.toFixed(2)})`)
+                .join('\n');
+            const pick = over.length > 0
+                ? (isUa
+                    ? `Вибірку сформовано з операцій, що починаються з цифр ${over.join(', ')} — ${results.samplingItems.length} елементів.`
+                    : `The sample is drawn from entries starting with ${over.join(', ')} - ${results.samplingItems.length} items.`)
+                : (isUa
+                    ? `Значущих відхилень не виявлено; відібрано ${results.samplingItems.length} випадкових елементів для перевірки.`
+                    : `No significant deviation; ${results.samplingItems.length} items drawn at random for review.`);
+            subst = `P(d) = log10(1 + 1/d)\n${table}\n${pick}`;
+        } else {
+            subst = isUa ? 'Статистику не розраховано.' : 'No statistics computed.';
+        }
+
     } else if (config.method === 'Pareto') {
         vars[methodStr] = config.method;
         vars[isUa ? 'Цільове покриття (%):' : 'Target Coverage (%):'] = config.paretoCoverage || 80;
@@ -256,9 +287,35 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         vars[isUa ? 'Відсоток хвостів (%):' : 'Tails Percentage (%):'] = config.percentileCount || 5;
         subst = isUa ? `Відібрано верхні та нижні ${config.percentileCount || 5}% значень` : `Selected top and bottom ${config.percentileCount || 5}% values`;
     } else if (config.method === 'Grubbs') {
+        const alpha = config.grubbsAlpha || 0.05;
+        const g = results.grubbsStats;
         vars[methodStr] = config.method;
-        vars[isUa ? 'Рівень значущості (Alpha):' : 'Significance Level (Alpha):'] = config.grubbsAlpha || 0.05;
-        subst = isUa ? `Виявлено статистичні викиди з Alpha = ${config.grubbsAlpha || 0.05}` : `Detected statistical outliers with Alpha = ${config.grubbsAlpha || 0.05}`;
+        vars[isUa ? 'Рівень значущості (Alpha):' : 'Significance Level (Alpha):'] = alpha;
+        if (g) {
+            vars[isUa ? 'Перевірено елементів (N):' : 'Items tested (N):'] = g.testedCount;
+            vars[isUa ? 'Середнє (за модулем):' : 'Mean (modulus):'] = formatMoney(g.mean);
+            vars[isUa ? 'Стандартне відхилення (SD):' : 'Standard deviation (SD):'] = formatMoney(g.sd);
+            vars[isUa ? 'Критичне значення G:' : 'Critical value G:'] = g.criticalValue.toFixed(4);
+        }
+        vars[isUa ? 'Виявлено викидів:' : 'Outliers found:'] = results.samplingItems.length;
+
+        if (!g || g.testedCount < 3) {
+            subst = isUa
+                ? 'Для тесту Граббса потрібно щонайменше 3 елементи.'
+                : 'The Grubbs test needs at least 3 items.';
+        } else if (results.samplingItems.length === 0) {
+            // An empty sample is the test's answer, not a failure to run it.
+            subst = isUa
+                ? `G = |x − x̄| / SD = ${g.firstG.toFixed(4)} ≤ G_крит = ${g.criticalValue.toFixed(4)}\nВикидів на рівні значущості ${alpha} не виявлено.`
+                : `G = |x − mean| / SD = ${g.firstG.toFixed(4)} ≤ G_crit = ${g.criticalValue.toFixed(4)}\nNo outliers at significance level ${alpha}.`;
+        } else {
+            const truncated = g.truncated
+                ? (isUa ? `\nДосягнуто межу в ${results.samplingItems.length} викидів: тест зупинено.` : `\nStopped at the limit of ${results.samplingItems.length} outliers.`)
+                : '';
+            subst = isUa
+                ? `G_крит = ((N−1)/√N) × √(t² / (N−2+t²)), t = t(${alpha}/2N; N−2)\nКрок 1: G = ${g.firstG.toFixed(4)} > ${g.criticalValue.toFixed(4)} → викид\nТест повторено на решті елементів; усього виявлено ${results.samplingItems.length}${truncated}`
+                : `G_crit = ((N−1)/√N) × √(t² / (N−2+t²)), t = t(${alpha}/2N; N−2)\nStep 1: G = ${g.firstG.toFixed(4)} > ${g.criticalValue.toFixed(4)} → outlier\nThe test repeats on the remainder; ${results.samplingItems.length} found in total${truncated}`;
+        }
     } else if (config.method === 'Attribute') {
         vars[confLevelStr] = `${config.confidenceLevel}%`;
         vars[isUa ? 'Допустимий ступінь відхилення (TDR):' : 'Tolerable Deviation Rate (TDR):'] = `${config.tolerableDeviationRate || 5}%`;
@@ -291,10 +348,10 @@ export function getStaticFormula(method: string, lang: string = 'en'): string {
         case 'CVS': return 'n = (Z × σ / E)² / (1 + (Z × σ / E)² / N), E = PM / N';
         case 'Attribute': return 'n = −ln(1 − C) / (TDR − EDR)';
         case 'StopOrGo': return 'n = n1 + n2';
-        case 'Benford': return isUa ? 'Випадкова вибірка n для аналізу перших цифр' : 'Random draw of n for first-digit analysis';
+        case 'Benford': return 'P(d) = log10(1 + 1/d), Z > 1.96';
         case 'Pareto': return isUa ? 'Σ|x| ≥ Поріг покриття × BV (за спаданням |x|)' : 'Σ|x| ≥ Coverage × BV (largest first)';
         case 'Percentile': return isUa ? 'Верхні та нижні K% за сумою, K% від N' : 'Top and bottom K% by amount, K% of N';
-        case 'Grubbs': return isUa ? '15 найбільших за модулем елементів' : 'The 15 largest items by modulus';
+        case 'Grubbs': return 'G = |x − x̄| / SD > G_crit(N, α)';
         case 'RiskAssessment': return isUa ? 'n = (за критеріями ризику) + (випадковий контроль)' : 'n = (risk-criteria matches) + (random control)';
         default: return '';
     }

@@ -64718,7 +64718,184 @@ function riskReasonLabel(flags) {
   return hit.length > 0 ? `Risk: ${hit.join(", ")}` : "Risk Criteria";
 }
 
+// src/statistics/benford.ts
+var BENFORD_EXPECTED = Array.from({ length: 9 }, (_2, i) => Math.log10(1 + 1 / (i + 1)));
+var BENFORD_Z_THRESHOLD = 1.96;
+var BENFORD_CHI2_THRESHOLD = 15.507;
+function leadingDigit(amount) {
+  const a = Math.abs(amount);
+  if (!Number.isFinite(a) || a === 0 || a >= 1e15) return 0;
+  const stripped = a.toFixed(6).replace(".", "").replace(/0/g, "");
+  if (!stripped) return 0;
+  const d = Number(stripped[0]);
+  return d >= 1 && d <= 9 ? d : 0;
+}
+function benfordStats(counts) {
+  const total = counts.reduce((acc, c) => acc + c, 0);
+  const digits = [];
+  let chiSquare = 0;
+  let madSum = 0;
+  for (let d = 1; d <= 9; d++) {
+    const count = counts[d - 1] || 0;
+    const expectedProp = BENFORD_EXPECTED[d - 1];
+    const actualProp = total > 0 ? count / total : 0;
+    const diffProp = actualProp - expectedProp;
+    let zScore = 0;
+    if (total > 0) {
+      const se = Math.sqrt(expectedProp * (1 - expectedProp) / total);
+      const correction = 1 / (2 * total);
+      const absDiff = Math.abs(diffProp);
+      zScore = se > 0 ? Math.max(absDiff - (absDiff > correction ? correction : 0), 0) / se : 0;
+    }
+    const expectedCount = total * expectedProp;
+    if (expectedCount > 0) chiSquare += Math.pow(count - expectedCount, 2) / expectedCount;
+    madSum += Math.abs(diffProp);
+    digits.push({
+      digit: d,
+      count,
+      actualProp,
+      expectedProp,
+      diffProp,
+      zScore,
+      isAnomaly: zScore > BENFORD_Z_THRESHOLD,
+      direction: diffProp >= 0 ? "over" : "under"
+    });
+  }
+  const mad = madSum / 9;
+  const madInterpretation = mad < 6e-3 ? "Close" : mad < 0.012 ? "Acceptable" : mad < 0.015 ? "Marginal" : "Nonconformity";
+  return {
+    digits,
+    mad,
+    madInterpretation,
+    chiSquare,
+    isChiSqSignificant: chiSquare > BENFORD_CHI2_THRESHOLD
+  };
+}
+function anomalousDigits(stats) {
+  return stats.digits.filter((d) => d.isAnomaly && d.direction === "over").map((d) => d.digit);
+}
+
+// src/statistics/distributions.ts
+function logGamma(x) {
+  const c = [
+    76.18009172947146,
+    -86.50532032941678,
+    24.01409824083091,
+    -1.231739572450155,
+    0.001208650973866179,
+    -5395239384953e-18
+  ];
+  let y = x;
+  let tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j++) ser += c[j] / ++y;
+  return -tmp + Math.log(2.5066282746310007 * ser / x);
+}
+function betaContinuedFraction(a, b, x) {
+  const MAX_ITER = 200;
+  const EPS = 3e-14;
+  const FPMIN = 1e-300;
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - qab * x / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= MAX_ITER; m++) {
+    const m2 = 2 * m;
+    let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+    aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < EPS) break;
+  }
+  return h;
+}
+function incompleteBeta(a, b, x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const front = Math.exp(
+    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x)
+  );
+  return x < (a + 1) / (a + b + 2) ? front * betaContinuedFraction(a, b, x) / a : 1 - front * betaContinuedFraction(b, a, 1 - x) / b;
+}
+function studentTCdf(t, df) {
+  if (df <= 0) return NaN;
+  const p = 0.5 * incompleteBeta(df / 2, 0.5, df / (df + t * t));
+  return t > 0 ? 1 - p : p;
+}
+function studentTInv(p, df) {
+  if (p <= 0 || p >= 1 || df <= 0) return NaN;
+  let lo = -1e6;
+  let hi = 1e6;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (studentTCdf(mid, df) < p) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// src/statistics/grubbs.ts
+var GRUBBS_MAX_OUTLIERS = 20;
+function grubbsCriticalValue(n, alpha) {
+  if (n < 3) return Infinity;
+  const t = studentTInv(1 - alpha / (2 * n), n - 2);
+  const t2 = t * t;
+  return (n - 1) / Math.sqrt(n) * Math.sqrt(t2 / (n - 2 + t2));
+}
+function findGrubbsOutliers(input) {
+  const maxOutliers = input.maxOutliers ?? 20;
+  const low = input.lowTail.slice();
+  const high = input.highTail.slice();
+  let n = input.n;
+  let sum = input.sum;
+  let sumSq = input.sumSq;
+  const outliers = [];
+  let initial = null;
+  let truncated = false;
+  while (outliers.length < maxOutliers) {
+    if (n < 3) break;
+    const mean = sum / n;
+    const variance = Math.max((sumSq - n * mean * mean) / (n - 1), 0);
+    const sd = Math.sqrt(variance);
+    if (sd === 0) break;
+    if (low.length === 0 || high.length === 0) {
+      truncated = true;
+      break;
+    }
+    const candidate = Math.abs(high[0].value - mean) >= Math.abs(low[0].value - mean) ? high[0] : low[0];
+    const g = Math.abs(candidate.value - mean) / sd;
+    const gCrit = grubbsCriticalValue(n, input.alpha);
+    if (!initial) initial = { n, mean, sd, g, gCrit };
+    if (!(g > gCrit)) break;
+    outliers.push({ ...candidate, g, gCrit, n, mean, sd });
+    if (candidate === high[0]) high.shift();
+    else low.shift();
+    n -= 1;
+    sum -= candidate.value;
+    sumSq -= candidate.value * candidate.value;
+  }
+  if (outliers.length === maxOutliers) truncated = true;
+  return { outliers, initial, truncated };
+}
+
 // src/main/services/SamplingService.ts
+var LEADING_DIGIT_SQL = "CAST(substr(replace(replace(printf('%.6f', ABS(amount)), '.', ''), '0', ''), 1, 1) AS INTEGER)";
 var SamplingService = class _SamplingService {
   constructor(db) {
     this.db = db;
@@ -64899,6 +65076,8 @@ var SamplingService = class _SamplingService {
     const remPopValue = popValue - keyItemsValue - trivialValue;
     const rf = getReliabilityFactor(config.confidenceLevel);
     let sampleItems = [];
+    let benfordResult;
+    let grubbsResult;
     let riskCriteriaHits;
     let riskCriteriaSelected;
     let riskMatchedTotal;
@@ -65012,8 +65191,22 @@ var SamplingService = class _SamplingService {
         }
       }
     } else if (config.method === "Benford") {
+      await updateProgress("Testing first-digit distribution...");
+      const poolCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+      const digitRows = await this.db.query(
+        `SELECT ${LEADING_DIGIT_SQL} AS d, COUNT(*) AS cnt FROM population WHERE ${poolCond} GROUP BY d`,
+        [upperLimit, ctt]
+      );
+      const counts = new Array(9).fill(0);
+      for (const row of digitRows) {
+        const d = Number(row.d);
+        if (d >= 1 && d <= 9) counts[d - 1] = Number(row.cnt) || 0;
+      }
+      benfordResult = benfordStats(counts);
+      const flagged = anomalousDigits(benfordResult);
+      await updateProgress("Selecting entries behind the flagged digits...");
       const benfordCount = config.benfordSampleSize || 50;
-      const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+      const whereCond = flagged.length > 0 ? `${poolCond} AND ${LEADING_DIGIT_SQL} IN (${flagged.join(",")})` : poolCond;
       const items = await this.getRandomSample(whereCond, [upperLimit, ctt], benfordCount, seed);
       sampleItems = items.map((item) => ({
         ...item,
@@ -65022,19 +65215,52 @@ var SamplingService = class _SamplingService {
         difference: item.amount,
         tainting: 1,
         isSampled: true,
-        selectionReason: "Benford Review"
+        selectionReason: flagged.length > 0 ? `Benford (digit ${leadingDigit(item.amount)})` : "Benford Review (no anomalous digits)"
       }));
     } else if (config.method === "Grubbs") {
-      const grubbsItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
-      sampleItems = grubbsItems.map((item) => ({
-        ...item,
-        bookValue: item.amount,
-        auditedValue: "",
-        difference: item.amount,
-        tainting: 1,
-        isSampled: true,
-        selectionReason: "Grubbs Outlier"
-      }));
+      await updateProgress("Running the Grubbs outlier test...");
+      const alpha = Number(config.grubbsAlpha) || 0.05;
+      const poolCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+      const aggRows = await this.db.query(
+        `SELECT COUNT(*) AS cnt, SUM(ABS(amount)) AS s, SUM(ABS(amount)*ABS(amount)) AS sq FROM population WHERE ${poolCond}`,
+        [upperLimit, ctt]
+      );
+      const take = GRUBBS_MAX_OUTLIERS + 1;
+      const highRows = await this.db.query(
+        `SELECT rowid AS rid, ABS(amount) AS v FROM population WHERE ${poolCond} ORDER BY ABS(amount) DESC LIMIT ?`,
+        [upperLimit, ctt, take]
+      );
+      const lowRows = await this.db.query(
+        `SELECT rowid AS rid, ABS(amount) AS v FROM population WHERE ${poolCond} ORDER BY ABS(amount) ASC LIMIT ?`,
+        [upperLimit, ctt, take]
+      );
+      grubbsResult = findGrubbsOutliers({
+        n: Number(aggRows[0]?.cnt) || 0,
+        sum: Number(aggRows[0]?.s) || 0,
+        sumSq: Number(aggRows[0]?.sq) || 0,
+        lowTail: lowRows.map((r) => ({ key: r.rid, value: r.v })),
+        highTail: highRows.map((r) => ({ key: r.rid, value: r.v })),
+        alpha,
+        maxOutliers: GRUBBS_MAX_OUTLIERS
+      });
+      if (grubbsResult.outliers.length > 0) {
+        const rowIds = grubbsResult.outliers.map((o) => Number(o.key));
+        const rows = await this.db.query(`SELECT rowid AS rid, * FROM population WHERE rowid IN (${rowIds.join(",")})`);
+        const byRid = new Map(rows.map((r) => [Number(r.rid), r]));
+        sampleItems = grubbsResult.outliers.map((o) => {
+          const item = byRid.get(Number(o.key));
+          return {
+            ...item,
+            bookValue: item.amount,
+            auditedValue: "",
+            difference: item.amount,
+            tainting: 1,
+            isSampled: true,
+            anomalyScore: o.g,
+            selectionReason: `Grubbs Outlier (G=${o.g.toFixed(3)} > ${o.gCrit.toFixed(3)})`
+          };
+        });
+      }
     } else if (config.method === "Systematic") {
       const step = Math.max(1, Math.floor(Number(config.systematicStep) || 10));
       const rowidRows = await this.db.query(
@@ -65187,7 +65413,17 @@ var SamplingService = class _SamplingService {
       upperMisstatementBound: 0,
       riskCriteriaHits,
       riskCriteriaSelected,
-      riskMatchedTotal
+      riskMatchedTotal,
+      benfordStats: benfordResult,
+      grubbsStats: grubbsResult && {
+        testedCount: grubbsResult.initial?.n ?? 0,
+        mean: grubbsResult.initial?.mean ?? 0,
+        sd: grubbsResult.initial?.sd ?? 0,
+        firstG: grubbsResult.initial?.g ?? 0,
+        criticalValue: grubbsResult.initial?.gCrit ?? 0,
+        alpha: Number(config.grubbsAlpha) || 0.05,
+        truncated: grubbsResult.truncated
+      }
     };
     return this.calculateExtrapolation(preResult, config, rf);
   }

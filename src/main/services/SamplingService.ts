@@ -3,6 +3,16 @@ import { getReliabilityFactor, getZScore, getExpansionFactor } from '../../stati
 import { Mulberry32 } from '../../statistics/prng';
 import { DEFAULT_HOLIDAYS, sanitizeHolidays, splitHolidays } from '../../utils/holidays';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, RiskFlags, RiskCounts } from '../../utils/riskSelection';
+import { leadingDigit, benfordStats, anomalousDigits } from '../../statistics/benford';
+import { findGrubbsOutliers, GrubbsResult, GRUBBS_MAX_OUTLIERS } from '../../statistics/grubbs';
+import { BenfordStats } from '../../types';
+
+/**
+ * First significant digit in SQL, mirroring leadingDigit() in
+ * statistics/benford.ts expression for expression.
+ */
+const LEADING_DIGIT_SQL =
+  "CAST(substr(replace(replace(printf('%.6f', ABS(amount)), '.', ''), '0', ''), 1, 1) AS INTEGER)";
 
 export class SamplingService {
   constructor(private db: DatabaseService) {}
@@ -229,6 +239,8 @@ export class SamplingService {
     const rf = getReliabilityFactor(config.confidenceLevel);
 
     let sampleItems: any[] = [];
+    let benfordResult: BenfordStats | undefined;
+    let grubbsResult: GrubbsResult | undefined;
     let riskCriteriaHits: RiskCounts | undefined;
     let riskCriteriaSelected: RiskCounts | undefined;
     let riskMatchedTotal: number | undefined;
@@ -364,8 +376,27 @@ export class SamplingService {
         }
         
     } else if (config.method === 'Benford') {
+        await updateProgress('Testing first-digit distribution...');
+        const poolCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+        // The same first-significant-digit rule as leadingDigit() in
+        // statistics/benford.ts: six-decimal text with the point and every
+        // zero removed starts at the first significant digit.
+        const digitRows: any[] = await this.db.query(
+            `SELECT ${LEADING_DIGIT_SQL} AS d, COUNT(*) AS cnt FROM population WHERE ${poolCond} GROUP BY d`,
+            [upperLimit, ctt]);
+        const counts = new Array(9).fill(0);
+        for (const row of digitRows) {
+            const d = Number(row.d);
+            if (d >= 1 && d <= 9) counts[d - 1] = Number(row.cnt) || 0;
+        }
+        benfordResult = benfordStats(counts);
+        const flagged = anomalousDigits(benfordResult);
+
+        await updateProgress('Selecting entries behind the flagged digits...');
         const benfordCount = config.benfordSampleSize || 50;
-        const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+        const whereCond = flagged.length > 0
+            ? `${poolCond} AND ${LEADING_DIGIT_SQL} IN (${flagged.join(',')})`
+            : poolCond;
         const items: any[] = await this.getRandomSample(whereCond, [upperLimit, ctt], benfordCount, seed);
         sampleItems = items.map(item => ({
             ...item,
@@ -374,20 +405,57 @@ export class SamplingService {
             difference: item.amount,
             tainting: 1,
             isSampled: true,
-            selectionReason: 'Benford Review'
+            selectionReason: flagged.length > 0
+                ? `Benford (digit ${leadingDigit(item.amount)})`
+                : 'Benford Review (no anomalous digits)'
         }));
 
     } else if (config.method === 'Grubbs') {
-        const grubbsItems: any[] = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
-        sampleItems = grubbsItems.map(item => ({
-            ...item,
-            bookValue: item.amount,
-            auditedValue: '' as const,
-            difference: item.amount,
-            tainting: 1,
-            isSampled: true,
-            selectionReason: 'Grubbs Outlier'
-        }));
+        await updateProgress('Running the Grubbs outlier test...');
+        const alpha = Number(config.grubbsAlpha) || 0.05;
+        const poolCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
+        // The test only ever removes the value furthest from the mean, so the
+        // count, the sums and the two tails are the whole input - the rest of
+        // the population never takes part. See statistics/grubbs.ts.
+        const aggRows: any[] = await this.db.query(
+            `SELECT COUNT(*) AS cnt, SUM(ABS(amount)) AS s, SUM(ABS(amount)*ABS(amount)) AS sq FROM population WHERE ${poolCond}`,
+            [upperLimit, ctt]);
+        const take = GRUBBS_MAX_OUTLIERS + 1;
+        const highRows: any[] = await this.db.query(
+            `SELECT rowid AS rid, ABS(amount) AS v FROM population WHERE ${poolCond} ORDER BY ABS(amount) DESC LIMIT ?`,
+            [upperLimit, ctt, take]);
+        const lowRows: any[] = await this.db.query(
+            `SELECT rowid AS rid, ABS(amount) AS v FROM population WHERE ${poolCond} ORDER BY ABS(amount) ASC LIMIT ?`,
+            [upperLimit, ctt, take]);
+
+        grubbsResult = findGrubbsOutliers({
+            n: Number(aggRows[0]?.cnt) || 0,
+            sum: Number(aggRows[0]?.s) || 0,
+            sumSq: Number(aggRows[0]?.sq) || 0,
+            lowTail: lowRows.map((r: any) => ({ key: r.rid, value: r.v })),
+            highTail: highRows.map((r: any) => ({ key: r.rid, value: r.v })),
+            alpha,
+            maxOutliers: GRUBBS_MAX_OUTLIERS
+        });
+
+        if (grubbsResult.outliers.length > 0) {
+            const rowIds = grubbsResult.outliers.map(o => Number(o.key));
+            const rows: any[] = await this.db.query(`SELECT rowid AS rid, * FROM population WHERE rowid IN (${rowIds.join(',')})`);
+            const byRid = new Map<number, any>(rows.map((r: any) => [Number(r.rid), r]));
+            sampleItems = grubbsResult.outliers.map(o => {
+                const item = byRid.get(Number(o.key));
+                return {
+                    ...item,
+                    bookValue: item.amount,
+                    auditedValue: '' as const,
+                    difference: item.amount,
+                    tainting: 1,
+                    isSampled: true,
+                    anomalyScore: o.g,
+                    selectionReason: `Grubbs Outlier (G=${o.g.toFixed(3)} > ${o.gCrit.toFixed(3)})`
+                };
+            });
+        }
 
     } else if (config.method === 'Systematic') {
         // Систематична вибірка з фіксованим кроком: i_n = старт + (n - 1) × k.
@@ -562,7 +630,17 @@ export class SamplingService {
       upperMisstatementBound: 0,
       riskCriteriaHits,
       riskCriteriaSelected,
-      riskMatchedTotal
+      riskMatchedTotal,
+      benfordStats: benfordResult,
+      grubbsStats: grubbsResult && {
+        testedCount: grubbsResult.initial?.n ?? 0,
+        mean: grubbsResult.initial?.mean ?? 0,
+        sd: grubbsResult.initial?.sd ?? 0,
+        firstG: grubbsResult.initial?.g ?? 0,
+        criticalValue: grubbsResult.initial?.gCrit ?? 0,
+        alpha: Number(config.grubbsAlpha) || 0.05,
+        truncated: grubbsResult.truncated
+      }
     };
     
     // Defer complex extrapolation to the same code path or replicate here
