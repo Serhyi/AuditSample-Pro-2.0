@@ -35,6 +35,13 @@ if ($cert.NotAfter -lt (Get-Date).AddDays(30)) {
 }
 if (-not (Test-Path $SignTool)) { throw "signtool not found: $SignTool" }
 
+# Build tools from devDependencies must be installed (node_modules\.bin)
+foreach ($tool in 'vite', 'esbuild', 'electron-builder') {
+    if (-not (Test-Path (Join-Path $Root "node_modules\.bin\$tool.cmd"))) {
+        throw "Build tool '$tool' not found in node_modules. Run 'npm ci' in $Root (dev dependencies are required)."
+    }
+}
+
 # 3. Prevent electron-builder from switching to a .pfx file; use the signtool proven to work
 Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD, Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 $env:SIGNTOOL_PATH = $SignTool
