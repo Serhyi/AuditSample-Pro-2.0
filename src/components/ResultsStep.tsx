@@ -130,7 +130,11 @@ const ResultsStep: React.FC<ResultsStepProps> = ({ results: currentResults, onRe
   const limitValue = isAttribute ? (config.tolerableDeviationRate || 5) : (config.tolerableMisstatement || 0);
   const isExceeded = extrapolation.ub > (isAttribute ? limitValue : limitValue * 1.001);
   const coveragePercent = (currentResults.sampleValue / currentResults.populationValue) * 100;
-  const keyItemsValue = (currentResults.keyItems || []).reduce((acc, i) => acc + Math.abs(i.bookValue), 0);
+  // Credits share the key-items list but not the key-items value: they are
+  // outside the population basis this figure is read against.
+  const keyItemsValue = (currentResults.keyItems || [])
+    .filter(i => i.bookValue >= 0)
+    .reduce((acc, i) => acc + i.bookValue, 0);
 
   // Stop-or-Go Calculations for Grid Display
   const stage1Items = useMemo(() => (currentResults.samplingItems || []).filter(i => i.selectionReason?.includes('Stage 1')), [currentResults.samplingItems]);

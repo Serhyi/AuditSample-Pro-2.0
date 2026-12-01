@@ -170,7 +170,8 @@ export async function exportToExcel(
     }
     addDetailRow(isUa ? 'Алгоритм аномалій' : 'Anomaly Algorithm', anomalyAlg);
     addDetailRow(isUa ? 'Опис аномалій' : 'Anomaly Description', anomalyDesc);
-    addDetailRow(isUa ? 'Кількість ключових' : 'Key Items Count', results.keyItems.length, '0');
+    addDetailRow(isUa ? 'Кількість ключових' : 'Key Items Count',
+        results.keyItems.length - (results.negativeCount || 0), '0');
 
     sheet.addRow([]);
 

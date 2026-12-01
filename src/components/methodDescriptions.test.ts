@@ -21,17 +21,19 @@ describe('method descriptions follow the code', () => {
     expect(en.methodologyDetailed).not.toMatch(/CLUSTER/);
   });
 
-  it('describes the systematic start as seed mod N, which is what runs', () => {
-    // N is the residual population, not the step: with seed 137 and k 10 the
-    // two readings disagree (138 vs 8), so the text must name the right one.
+  it('starts the systematic pass inside the first interval', () => {
+    // A start taken from the population size leaves every item before it
+    // unreachable and makes the sample size depend on where it landed: with
+    // seed 12345 and k 10 the sample was one item.
     const config = cfg({ systematicStep: 10 });
     const r = runSampling(pop, config);
     const { subst } = getCalculationDetails(config, r, 'ua');
-    const start = (137 % 200) + 1;
+    const start = (137 % 10) + 1;
+    expect(start).toBeLessThanOrEqual(10);
     expect(subst).toContain(`= ${start}`);
     expect(r.samplingItems[0].selectionReason).toBe(`Systematic (i=${start})`);
     for (const text of [ua.methodologyDetailed, en.methodologyDetailed, ua.systematicEvaluationText]) {
-      expect(text).not.toMatch(/seed mod k/);
+      expect(text).not.toMatch(/seed mod N/);
     }
   });
 

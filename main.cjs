@@ -65267,9 +65267,8 @@ var SamplingService = class _SamplingService {
         `SELECT rowid FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY rowid`,
         [upperLimit, ctt]
       );
-      const N = rowidRows.length;
-      const start = N > 0 ? Math.floor(Number(config.seed) || 0) % N + 1 : 1;
-      await updateProgress(`Systematic selection (start=${start}, k=${step})...`);
+      const start = (Math.floor(Number(config.seed) || 0) % step + step) % step + 1;
+      await updateProgress(`Systematic selection (start=${start}, k=${step}, N=${rowidRows.length})...`);
       const pickedRowIds = [];
       for (let i = start - 1; i < rowidRows.length; i += step) {
         pickedRowIds.push(rowidRows[i].rowid);
