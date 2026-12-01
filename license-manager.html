@@ -265,6 +265,11 @@
 </div>
 
 <script>
+// Версія, яку генератор записує у ліцензію. Має збігатися з полем "version"
+// у package.json застосунку; розбіжність ловить тест src/version.test.ts.
+// Цей файл не входить до збірки, тому значення оновлюється руками.
+const LICENSE_PAYLOAD_VERSION = '2.0.3';
+
 // ─── State ───────────────────────────────────────────────
 
 // ─── Tabs ────────────────────────────────────────────────
@@ -372,7 +377,7 @@ async function generate() {
     issuedAt: new Date(start).toISOString(),
     expiresAt: new Date(end + 'T23:59:59').toISOString(),
     methods,
-    version: '2.0.2'
+    version: LICENSE_PAYLOAD_VERSION
   };
 
   const signature = await hmacHex(secret, JSON.stringify(payload));
