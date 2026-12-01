@@ -1,7 +1,9 @@
-import { TransactionItem, SamplingConfig, SamplingResult, SampledItem } from '../types';
+import { TransactionItem, SamplingConfig, SamplingResult, SampledItem, BenfordStats } from '../types';
 import { Mulberry32 } from '../statistics/prng';
 import { formatIsoDate, formatNumber } from '../utils/locale';
 import { getReliabilityFactor, getZScore, getExpansionFactor } from '../statistics/reliabilityFactor';
+import { leadingDigit, benfordStats, anomalousDigits } from '../statistics/benford';
+import { findGrubbsOutliers, grubbsInputFromValues, GrubbsResult, GRUBBS_MAX_OUTLIERS } from '../statistics/grubbs';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, riskCriteriaOptions, evaluateRiskFlags, anyFlag, emptyCounts, RiskFlags, RiskCounts } from './riskSelection';
 
 export const methodsSupportingAnomalies = ['MUS', 'CVS', 'Random', 'FixedRandom'];
@@ -219,6 +221,8 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
     const remPopValue = popValue - keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0) - trivialValue;
 
     let sampleItems: SampledItem[] = [];
+    let benfordResult: BenfordStats | undefined;
+    let grubbsResult: GrubbsResult | undefined;
     let riskCriteriaHits: RiskCounts | undefined;
     let riskCriteriaSelected: RiskCounts | undefined;
     let riskMatchedTotal: number | undefined;
@@ -414,35 +418,59 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
             sampleSize = sampleItems.length;
 
         } else if (config.method === 'Benford') {
-            // A seeded random draw for first-digit review: the digit test is a
-            // judgement made on the drawn entries, not a selection rule.
+            // The digit test runs over the whole residual population; the
+            // sample is then drawn from the entries behind the digits that
+            // came out significantly over-represented.
+            const counts = new Array(9).fill(0);
+            for (const item of regularItems) {
+                const d = leadingDigit(item.amount);
+                if (d >= 1) counts[d - 1]++;
+            }
+            benfordResult = benfordStats(counts);
+            const flagged = anomalousDigits(benfordResult);
+
+            const pool = flagged.length > 0
+                ? regularItems.filter(i => flagged.includes(leadingDigit(i.amount)))
+                : regularItems;
             const benfordCount = config.benfordSampleSize || 50;
-            sampleItems = getRandomSamples(regularItems, benfordCount).map(item => ({
+            sampleItems = getRandomSamples(pool, benfordCount).map(item => ({
                 ...item,
                 bookValue: item.amount,
                 auditedValue: '' as const,
                 difference: item.amount,
                 tainting: 1,
                 isSampled: true,
-                selectionReason: 'Benford Review'
+                selectionReason: flagged.length > 0
+                    ? `Benford (digit ${leadingDigit(item.amount)})`
+                    : 'Benford Review (no anomalous digits)'
             }));
             sampleSize = sampleItems.length;
 
         } else if (config.method === 'Grubbs') {
-            // The 15 largest moduli: the candidates an outlier test would rank
-            // first, handed to the auditor for examination.
-            sampleItems = regularItems.slice()
-                .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
-                .slice(0, 15)
-                .map(item => ({
+            // Iterative two-sided Grubbs test at the configured alpha. The
+            // sample is exactly the values the test rejects, so it is empty
+            // when the population holds no outlier - which is itself a result.
+            const alpha = config.grubbsAlpha || 0.05;
+            const byKey = new Map<string, TransactionItem>();
+            const candidates = regularItems.map((item, idx) => {
+                const key = `${idx}`;
+                byKey.set(key, item);
+                return { key, value: Math.abs(item.amount) };
+            });
+            grubbsResult = findGrubbsOutliers(grubbsInputFromValues(candidates, alpha, GRUBBS_MAX_OUTLIERS));
+            sampleItems = grubbsResult.outliers.map(o => {
+                const item = byKey.get(String(o.key))!;
+                return {
                     ...item,
                     bookValue: item.amount,
                     auditedValue: '' as const,
                     difference: item.amount,
                     tainting: 1,
                     isSampled: true,
-                    selectionReason: 'Grubbs Outlier'
-                }));
+                    anomalyScore: o.g,
+                    selectionReason: `Grubbs Outlier (G=${o.g.toFixed(3)} > ${o.gCrit.toFixed(3)})`
+                };
+            });
             sampleSize = sampleItems.length;
 
         } else if (config.method === 'Systematic') {
@@ -547,7 +575,17 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
         upperMisstatementBound: 0,
         riskCriteriaHits,
         riskCriteriaSelected,
-        riskMatchedTotal
+        riskMatchedTotal,
+        benfordStats: benfordResult,
+        grubbsStats: grubbsResult && {
+            testedCount: grubbsResult.initial?.n ?? 0,
+            mean: grubbsResult.initial?.mean ?? 0,
+            sd: grubbsResult.initial?.sd ?? 0,
+            firstG: grubbsResult.initial?.g ?? 0,
+            criticalValue: grubbsResult.initial?.gCrit ?? 0,
+            alpha: config.grubbsAlpha || 0.05,
+            truncated: grubbsResult.truncated
+        }
     };
 
     const calculated = calculateExtrapolation(preResult, config);

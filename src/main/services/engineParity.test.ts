@@ -5,6 +5,7 @@ import * as path from 'path';
 import { DatabaseService } from './DatabaseService';
 import { SamplingService } from './SamplingService';
 import { runSampling } from '../../utils/samplingEngine';
+import { leadingDigit } from '../../statistics/benford';
 import { SamplingConfig, TransactionItem } from '../../types';
 
 // The two engines are separate implementations of the same methods: the web
@@ -19,6 +20,9 @@ const population: TransactionItem[] = [];
 for (let i = 1; i <= 120; i++) {
   population.push({ id: `i${i}`, amount: i * 1000, date: '2025-03-10', originalRow: [] });
 }
+// One value far outside the rest, so the Grubbs comparison is not an
+// agreement about an empty sample.
+population.push({ id: 'spike', amount: 900000, date: '2025-03-10', originalRow: [] });
 population.push({ id: 'neg1', amount: -40000, date: '2025-03-10', originalRow: [] });
 population.push({ id: 'neg2', amount: -7000, date: '2025-03-10', originalRow: [] });
 
@@ -66,6 +70,40 @@ describe('web and packaged engines agree', () => {
       expect(ids(exe.keyItems)).toEqual(ids(web.keyItems));
     }, 60000);
   }
+
+  it('Benford: same digit statistics and the same flagged digits', async () => {
+    const config = cfg({ method: 'Benford', benfordSampleSize: 20 });
+    const web = runSampling(population, config);
+    const exe = await service.runSampling(config);
+
+    // The two draw through different shuffles, so the ids may differ; the
+    // test itself, and the digits it flags, must not.
+    expect(exe.benfordStats.digits.map((d: any) => d.count))
+      .toEqual(web.benfordStats!.digits.map(d => d.count));
+    expect(exe.benfordStats.chiSquare).toBeCloseTo(web.benfordStats!.chiSquare, 9);
+    expect(exe.benfordStats.mad).toBeCloseTo(web.benfordStats!.mad, 12);
+
+    const flagged = web.benfordStats!.digits.filter(d => d.isAnomaly && d.direction === 'over').map(d => d.digit);
+    for (const items of [web.samplingItems, exe.samplingItems]) {
+      expect(items.length).toBeGreaterThan(0);
+      if (flagged.length > 0) {
+        for (const i of items) expect(flagged).toContain(leadingDigit(i.amount));
+      }
+    }
+  }, 60000);
+
+  it('Grubbs: same outliers, same statistic', async () => {
+    const config = cfg({ method: 'Grubbs', grubbsAlpha: 0.05 });
+    const web = runSampling(population, config);
+    const exe = await service.runSampling(config);
+
+    expect(web.samplingItems.length).toBeGreaterThan(0);
+    expect(web.samplingItems.map(i => String(i.id))).toContain('spike');
+    expect(ids(exe.samplingItems)).toEqual(ids(web.samplingItems));
+    expect(exe.grubbsStats.firstG).toBeCloseTo(web.grubbsStats!.firstG, 9);
+    expect(exe.grubbsStats.criticalValue).toBeCloseTo(web.grubbsStats!.criticalValue, 9);
+    expect(exe.grubbsStats.testedCount).toBe(web.grubbsStats!.testedCount);
+  }, 60000);
 
   it('repeats the same MUS sample for the same seed', async () => {
     const config = cfg({ method: 'MUS' });

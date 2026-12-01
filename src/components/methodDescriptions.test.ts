@@ -53,6 +53,18 @@ describe('method descriptions follow the code', () => {
     expect(getStaticFormula('RiskAssessment', 'ua')).not.toMatch(/Benford|Grubbs/);
   });
 
+  it('describes Benford and Grubbs as the tests they now run', () => {
+    expect(getStaticFormula('Benford')).toBe('P(d) = log10(1 + 1/d), Z > 1.96');
+    expect(getStaticFormula('Grubbs')).toBe('G = |x − x̄| / SD > G_crit(N, α)');
+    for (const text of [ua.methodologyDetailed, en.methodologyDetailed]) {
+      // the disclaimers from the version that only selected candidates
+      expect(text).not.toMatch(/не виконується|is not performed/);
+      expect(text).not.toMatch(/15 найбільших|15 largest/);
+    }
+    expect(ua.methodologyDetailed).toMatch(/G_крит = \(\(N−1\)\/√N\)/);
+    expect(ua.methodologyDetailed).toMatch(/Нігріні/);
+  });
+
   it('documents how credits and zero rows are handled', () => {
     for (const text of [ua.methodologyDetailed, en.methodologyDetailed]) {
       expect(text).toMatch(/КРЕДИТОВІ|CREDIT/);
