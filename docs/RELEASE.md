@@ -129,6 +129,7 @@ git push origin v2.0.4
 | Помилка timestamp / `time.certum.pl` | Немає зв'язку з сервером позначок часу (VPN, фаєрвол, антивірус). Перевірка: `Test-NetConnection time.certum.pl -Port 80` |
 | `signtool not found` | Після оновлення Windows SDK змінилася папка версії. `dir "C:\Program Files (x86)\Windows Kits\10\bin"` і виправити `$SignTool` у `scripts/release-win.ps1` |
 | `[FAIL]` з `timestamp=False` | Підпис без позначки часу стане недійсним після закінчення строку сертифіката. Перезібрати |
+| `npm ci` «зависає» | Найчастіше йде завантаження Electron (~100 МБ) у postinstall без виводу, або `node_modules` заблоковано запущеним застосунком / VS Code / антивірусом. Закрити їх і запустити `npm ci --foreground-scripts --loglevel=http`, щоб бачити, на чому зупинка |
 | `'vite' is not recognized` / `Build tool '…' not found` | Не встановлено залежності (зокрема devDependencies). Виконати `npm ci`. Якщо не допомогло: `npm config get omit` має бути порожнім, а `$env:NODE_ENV` не `production` |
 | `npm run dist` падає на машині без сертифіката | Так задумано (`forceCodeSigning: true`). Для розробки: `npm run electron:dev` |
 
