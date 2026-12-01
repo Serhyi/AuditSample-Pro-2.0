@@ -76,12 +76,16 @@ export class DatabaseService {
 
   public get MUS_and_Pareto_Helpers() {
     return {
-      getMUSPickedRows: async (sql: string, params: any[], interval: number, sampleSize: number): Promise<number[]> => {
+      // firstHit is the position of the first monetary unit drawn. The caller
+      // derives it from the run's seed: an unseeded start would make the
+      // packaged app's MUS sample irreproducible and different from the web
+      // engine's on the same data and seed.
+      getMUSPickedRows: async (sql: string, params: any[], interval: number, sampleSize: number, firstHit: number): Promise<number[]> => {
         if (!this.db) throw new Error('Database not initialized');
         const stmt = this.db.prepare(sql);
         stmt.bind(params);
         let runningTotal = 0;
-        let nextHit = Math.random() * interval;
+        let nextHit = firstHit;
         const pickedRowIds: number[] = [];
         let count = 0;
         while (stmt.step()) {

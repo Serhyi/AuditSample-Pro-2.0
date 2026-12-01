@@ -85,7 +85,9 @@ const detectTableStructure = (rawData: any[][]): { startRow: number, indices: Co
     return { startRow: 6, indices: { id: 0, amount: 1, date: 2 } };
 };
 
-const doValidation = (data: any[][], sRow: number, indices: ColumnIndices) => {
+// Exported for the import tests: the rules that decide what reaches the
+// population belong under test, not only inside the worker message handler.
+export const doValidation = (data: any[][], sRow: number, indices: ColumnIndices) => {
     const normalized: TransactionItem[] = [];
     const invalidAmountRows: number[] = [];
     const invalidDateRows: number[] = [];
@@ -111,7 +113,13 @@ const doValidation = (data: any[][], sRow: number, indices: ColumnIndices) => {
         }
         
         if (val < 0) negCount++;
-        if (val === 0) zeroCount++;
+        if (val === 0) {
+            // A zero row carries no audit value and no risk: it cannot be
+            // sampled and only inflates the population count. It is reported
+            // in the validation summary and left out of the population.
+            zeroCount++;
+            continue;
+        }
         
         const dateStr = parseExcelRawDate(row[indices.date]);
         if (!dateStr) {

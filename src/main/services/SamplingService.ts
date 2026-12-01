@@ -132,11 +132,41 @@ export class SamplingService {
       console.error('Failed to create indices during sampling prep:', e);
     }
 
+    // Credit (negative) entries leave the value-based population. Monetary
+    // selection walks a cumulative sum of money units and assumes it only
+    // grows; a credit reverses it, so ISA 530 / AICPA practice is to take the
+    // negatives out and examine them in full rather than by their modulus.
+    // RiskAssessment keeps them: there the risk is the circumstance of the
+    // entry, not its sign. Mirrors runSampling() in utils/samplingEngine.ts.
+    const isRisk = config.method === 'RiskAssessment';
+    const negCond = isRisk ? '' : ' AND amount >= 0';
+
     // 1. Get total population size and value
     await updateProgress('Computing population...');
-    const popAgg: any[] = await this.db.query(`SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population`);
+    const popAgg: any[] = await this.db.query(
+      `SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population WHERE 1=1${negCond}`);
     const popSize = popAgg[0]?.cnt || 0;
     const popValue = popAgg[0]?.val || 0;
+
+    let negativeItems: any[] = [];
+    let negativeValue = 0;
+    if (!isRisk) {
+      const negAgg: any[] = await this.db.query(`SELECT COUNT(*) as cnt, SUM(amount) as val FROM population WHERE amount < 0`);
+      negativeValue = negAgg[0]?.val || 0;
+      if ((negAgg[0]?.cnt || 0) > 0) {
+        const rows = await this.db.query(`SELECT * FROM population WHERE amount < 0 LIMIT 5000`);
+        negativeItems = rows.map((item: any) => ({
+          ...item,
+          originalRow: typeof item.originalRow === 'string' ? JSON.parse(item.originalRow) : (item.originalRow || []),
+          bookValue: item.amount,
+          auditedValue: '' as const,
+          difference: item.amount,
+          tainting: 1,
+          isKeyItem: true,
+          selectionReason: 'Negative (credit)'
+        }));
+      }
+    }
 
     if (popSize === 0) {
       throw new Error('Population cannot be empty');
@@ -151,7 +181,7 @@ export class SamplingService {
     // For other variable/stratified methods, key items are extracted only when
     // anomaly detection is active.
     const isMUSKeyExtract = config.method === 'MUS' && tm > 0;
-    const allowedMethodsForKeyItems = ['Random', 'FixedRandom', 'CVS', 'Cluster'];
+    const allowedMethodsForKeyItems = ['Random', 'FixedRandom', 'CVS'];
     // RiskAssessment never splits off key items: it is not a value-based
     // method, so an amount alone says nothing about the risk of an entry.
     const excludeKeyItems = config.method !== 'RiskAssessment'
@@ -164,10 +194,10 @@ export class SamplingService {
     let trivialItems: any[] = [];
     if (ctt > 0) {
       await updateProgress('Selecting trivial items...');
-      const trivAgg: any[] = await this.db.query(`SELECT COUNT(*) as cnt, SUM(amount) as val FROM population WHERE ABS(amount) < ?`, [ctt]);
+      const trivAgg: any[] = await this.db.query(`SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population WHERE ABS(amount) < ?${negCond}`, [ctt]);
       trivialCount = trivAgg[0]?.cnt || 0;
       trivialValue = trivAgg[0]?.val || 0;
-      const items = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? LIMIT 10`, [ctt]);
+      const items = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ?${negCond} LIMIT 10`, [ctt]);
       trivialItems = items.map((i: any) => ({
           ...i,
           originalRow: typeof i.originalRow === 'string' ? JSON.parse(i.originalRow) : (i.originalRow || [])
@@ -178,7 +208,7 @@ export class SamplingService {
     let keyItems: any[] = [];
     if (excludeKeyItems) {
       await updateProgress('Selecting key items...');
-      keyItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) >= ? LIMIT 5000`, [tm]);
+      keyItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) >= ?${negCond} LIMIT 5000`, [tm]);
       keyItems = keyItems.map(item => ({
         ...item,
         originalRow: item.originalRow ? JSON.parse(item.originalRow) : [],
@@ -191,7 +221,10 @@ export class SamplingService {
     }
 
     const keyItemsValue = keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
-    const remPopValue = popValue - keyItemsValue - Math.abs(trivialValue);
+    // trivialValue is a sum of moduli, the same basis as popValue, so the
+    // deduction is exact; Math.abs() of a signed total would subtract a
+    // different number from the one that went in.
+    const remPopValue = popValue - keyItemsValue - trivialValue;
 
     const rf = getReliabilityFactor(config.confidenceLevel);
 
@@ -213,7 +246,7 @@ export class SamplingService {
                  ${holidayConds.length > 0 ? `COALESCE((${holidayConds.join(' OR ')}), 0)` : '0'} AS h,
                  ${closingCond ? `COALESCE((${closingCond}), 0)` : '0'} AS c
           FROM population
-          WHERE ABS(amount) < ? AND ABS(amount) >= ? AND ${riskWhereStr}
+          WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} AND ${riskWhereStr}
         `, [upperLimit, ctt]);
 
         const flagsOf = (r: any): RiskFlags => ({ weekend: !!r.w, holiday: !!r.h, closing: !!r.c });
@@ -252,7 +285,7 @@ export class SamplingService {
         }
 
         // Find risk unmatched (random ones)
-        const riskUnmatchedWhere = `ABS(amount) < ? AND ABS(amount) >= ? AND NOT ${riskWhereStr}`;
+        const riskUnmatchedWhere = `ABS(amount) < ? AND ABS(amount) >= ?${negCond} AND NOT ${riskWhereStr}`;
         const nonRiskAgg: { cnt: number }[] = await this.db.query(
             `SELECT COUNT(*) as cnt FROM population WHERE ${riskUnmatchedWhere}`, [upperLimit, ctt]);
         const nonRiskSize = nonRiskAgg[0]?.cnt || 0;
@@ -279,7 +312,7 @@ export class SamplingService {
         const targetValue = remPopValue * targetPercent;
         
         await updateProgress('Selecting largest items...');
-        const paretoItemsQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY ABS(amount) DESC`;
+        const paretoItemsQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC`;
         const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getParetoPickedRows(paretoItemsQuery, [upperLimit, ctt], targetValue);
         
         if (pickedRowIds.length > 0) {
@@ -306,8 +339,8 @@ export class SamplingService {
         const percent = config.percentileCount || 5;
         const limitCount = Math.max(1, Math.ceil((popSize * percent) / 100)); // from each tail
         
-        const topQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY amount DESC LIMIT ?`;
-        const bottomQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY amount ASC LIMIT ?`;
+        const topQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY amount DESC LIMIT ?`;
+        const bottomQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY amount ASC LIMIT ?`;
         
         const topItems: any[] = await this.db.query(topQuery, [upperLimit, ctt, limitCount]);
         const bottomItems: any[] = await this.db.query(bottomQuery, [upperLimit, ctt, limitCount]);
@@ -332,7 +365,7 @@ export class SamplingService {
         
     } else if (config.method === 'Benford') {
         const benfordCount = config.benfordSampleSize || 50;
-        const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?`;
+        const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
         const items: any[] = await this.getRandomSample(whereCond, [upperLimit, ctt], benfordCount, seed);
         sampleItems = items.map(item => ({
             ...item,
@@ -345,7 +378,7 @@ export class SamplingService {
         }));
 
     } else if (config.method === 'Grubbs') {
-        const grubbsItems: any[] = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
+        const grubbsItems: any[] = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
         sampleItems = grubbsItems.map(item => ({
             ...item,
             bookValue: item.amount,
@@ -362,7 +395,7 @@ export class SamplingService {
         const step = Math.max(1, Math.floor(Number(config.systematicStep) || 10));
 
         const rowidRows: any[] = await this.db.query(
-            `SELECT rowid FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY rowid`,
+            `SELECT rowid FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY rowid`,
             [upperLimit, ctt]
         );
         const N = rowidRows.length;
@@ -425,7 +458,7 @@ export class SamplingService {
           if (N_rem > 1 && remPopValue > 0) {
             // Variance from DB: use sum of squares approximation via population stats.
             const stats: any[] = await this.db.query(
-              `SELECT AVG(ABS(amount)) as mean, AVG(ABS(amount)*ABS(amount)) as meanSq FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?`,
+              `SELECT AVG(ABS(amount)) as mean, AVG(ABS(amount)*ABS(amount)) as meanSq FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond}`,
               [upperLimit, ctt]
             );
             const mean = stats[0]?.mean || 0;
@@ -455,8 +488,10 @@ export class SamplingService {
             const interval = sampleSize > 0 && remPopValue > 0 ? remPopValue / sampleSize : Math.max(pm / rf, 1);
 
             await updateProgress(`Applying interval (${interval.toFixed(2)})...`);
-            const musQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY rowid`;
-            const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getMUSPickedRows(musQuery, [upperLimit, ctt], interval, sampleSize);
+            const musQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY rowid`;
+            const musRng = new Mulberry32(seed);
+            const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getMUSPickedRows(
+              musQuery, [upperLimit, ctt], interval, sampleSize, musRng.next() * interval);
 
             if (pickedRowIds.length > 0) {
                 await updateProgress(`Fetching selected items (${pickedRowIds.length})...`);
@@ -479,7 +514,7 @@ export class SamplingService {
             }
         } else {
             await updateProgress(`Performing random selection (${sampleSize} items)...`);
-            const whereStr = `ABS(amount) < ? AND ABS(amount) >= ?`;
+            const whereStr = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
             const rawSampleItems: any[] = await this.getRandomSample(whereStr, [upperLimit, ctt], sampleSize, seed);
     
             sampleItems = rawSampleItems.map((item, idx) => ({
@@ -503,9 +538,17 @@ export class SamplingService {
 
     const interval = sampleItems.length > 0 ? (remPopValue / sampleItems.length) : 1;
 
+    // Credits join the 100%-examined group only after remPopValue was computed:
+    // they were never part of popValue, so subtracting them again would shrink
+    // the basis twice. Mirrors runSampling() in utils/samplingEngine.ts.
+    keyItems.unshift(...negativeItems);
+
     const preResult = {
       populationSize: popSize,
       populationValue: popValue,
+      negativeCount: negativeItems.length,
+      negativeValue,
+      negativeItems,
       trivialCount,
       trivialValue,
       areTrivialExcluded: true,
@@ -556,10 +599,13 @@ export class SamplingService {
     } else if (['RiskAssessment', 'FixedRandom', 'Systematic', 'Pareto', 'Percentile', 'Grubbs', 'Benford', 'StopOrGo'].includes(config.method)) {
         pm = keyMisstatements + (results.samplingItems || []).reduce((acc: any, item: any) => acc + (item.difference || 0), 0);
         ub = pm;
-    } else if (['Random', 'CVS', 'Cluster'].includes(config.method)) {
+    } else if (['Random', 'CVS'].includes(config.method)) {
         const sampleErrors = (results.samplingItems || []).reduce((acc: any, item: any) => acc + (item.difference || 0), 0);
         const n = results.samplingItems?.length || 1;
-        const N_rem = results.populationSize - (results.keyItems?.length || 0) - (results.trivialCount || 0);
+        // Credits are key items but were never part of populationSize, so they
+        // must not be subtracted from it a second time.
+        const keyFromPool = (results.keyItems?.length || 0) - (results.negativeCount || 0);
+        const N_rem = results.populationSize - keyFromPool - (results.trivialCount || 0);
         const meanDiff = sampleErrors / n;
         
         pm = keyMisstatements + (meanDiff * N_rem);

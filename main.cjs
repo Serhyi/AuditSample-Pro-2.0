@@ -64387,12 +64387,16 @@ var DatabaseService = class {
   }
   get MUS_and_Pareto_Helpers() {
     return {
-      getMUSPickedRows: async (sql, params, interval, sampleSize) => {
+      // firstHit is the position of the first monetary unit drawn. The caller
+      // derives it from the run's seed: an unseeded start would make the
+      // packaged app's MUS sample irreproducible and different from the web
+      // engine's on the same data and seed.
+      getMUSPickedRows: async (sql, params, interval, sampleSize, firstHit) => {
         if (!this.db) throw new Error("Database not initialized");
         const stmt = this.db.prepare(sql);
         stmt.bind(params);
         let runningTotal = 0;
-        let nextHit = Math.random() * interval;
+        let nextHit = firstHit;
         const pickedRowIds = [];
         let count = 0;
         while (stmt.step()) {
@@ -64825,10 +64829,33 @@ var SamplingService = class _SamplingService {
     } catch (e) {
       console.error("Failed to create indices during sampling prep:", e);
     }
+    const isRisk = config.method === "RiskAssessment";
+    const negCond = isRisk ? "" : " AND amount >= 0";
     await updateProgress("Computing population...");
-    const popAgg = await this.db.query(`SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population`);
+    const popAgg = await this.db.query(
+      `SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population WHERE 1=1${negCond}`
+    );
     const popSize = popAgg[0]?.cnt || 0;
     const popValue = popAgg[0]?.val || 0;
+    let negativeItems = [];
+    let negativeValue = 0;
+    if (!isRisk) {
+      const negAgg = await this.db.query(`SELECT COUNT(*) as cnt, SUM(amount) as val FROM population WHERE amount < 0`);
+      negativeValue = negAgg[0]?.val || 0;
+      if ((negAgg[0]?.cnt || 0) > 0) {
+        const rows = await this.db.query(`SELECT * FROM population WHERE amount < 0 LIMIT 5000`);
+        negativeItems = rows.map((item) => ({
+          ...item,
+          originalRow: typeof item.originalRow === "string" ? JSON.parse(item.originalRow) : item.originalRow || [],
+          bookValue: item.amount,
+          auditedValue: "",
+          difference: item.amount,
+          tainting: 1,
+          isKeyItem: true,
+          selectionReason: "Negative (credit)"
+        }));
+      }
+    }
     if (popSize === 0) {
       throw new Error("Population cannot be empty");
     }
@@ -64837,7 +64864,7 @@ var SamplingService = class _SamplingService {
     const ctt = Number(config.clearlyTrivialThreshold) || 0;
     const isAnomalyDisabled = config.anomalyMethod === "None";
     const isMUSKeyExtract = config.method === "MUS" && tm > 0;
-    const allowedMethodsForKeyItems = ["Random", "FixedRandom", "CVS", "Cluster"];
+    const allowedMethodsForKeyItems = ["Random", "FixedRandom", "CVS"];
     const excludeKeyItems = config.method !== "RiskAssessment" && (isMUSKeyExtract || !isAnomalyDisabled && tm > 0 && allowedMethodsForKeyItems.includes(config.method));
     const upperLimit = excludeKeyItems ? tm : 999999999999;
     let trivialCount = 0;
@@ -64845,10 +64872,10 @@ var SamplingService = class _SamplingService {
     let trivialItems = [];
     if (ctt > 0) {
       await updateProgress("Selecting trivial items...");
-      const trivAgg = await this.db.query(`SELECT COUNT(*) as cnt, SUM(amount) as val FROM population WHERE ABS(amount) < ?`, [ctt]);
+      const trivAgg = await this.db.query(`SELECT COUNT(*) as cnt, SUM(ABS(amount)) as val FROM population WHERE ABS(amount) < ?${negCond}`, [ctt]);
       trivialCount = trivAgg[0]?.cnt || 0;
       trivialValue = trivAgg[0]?.val || 0;
-      const items = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? LIMIT 10`, [ctt]);
+      const items = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ?${negCond} LIMIT 10`, [ctt]);
       trivialItems = items.map((i) => ({
         ...i,
         originalRow: typeof i.originalRow === "string" ? JSON.parse(i.originalRow) : i.originalRow || []
@@ -64857,7 +64884,7 @@ var SamplingService = class _SamplingService {
     let keyItems = [];
     if (excludeKeyItems) {
       await updateProgress("Selecting key items...");
-      keyItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) >= ? LIMIT 5000`, [tm]);
+      keyItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) >= ?${negCond} LIMIT 5000`, [tm]);
       keyItems = keyItems.map((item) => ({
         ...item,
         originalRow: item.originalRow ? JSON.parse(item.originalRow) : [],
@@ -64869,7 +64896,7 @@ var SamplingService = class _SamplingService {
       }));
     }
     const keyItemsValue = keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
-    const remPopValue = popValue - keyItemsValue - Math.abs(trivialValue);
+    const remPopValue = popValue - keyItemsValue - trivialValue;
     const rf = getReliabilityFactor(config.confidenceLevel);
     let sampleItems = [];
     let riskCriteriaHits;
@@ -64884,7 +64911,7 @@ var SamplingService = class _SamplingService {
                  ${holidayConds.length > 0 ? `COALESCE((${holidayConds.join(" OR ")}), 0)` : "0"} AS h,
                  ${closingCond ? `COALESCE((${closingCond}), 0)` : "0"} AS c
           FROM population
-          WHERE ABS(amount) < ? AND ABS(amount) >= ? AND ${riskWhereStr}
+          WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} AND ${riskWhereStr}
         `, [upperLimit, ctt]);
       const flagsOf = (r) => ({ weekend: !!r.w, holiday: !!r.h, closing: !!r.c });
       riskCriteriaHits = {
@@ -64916,7 +64943,7 @@ var SamplingService = class _SamplingService {
           selectionReason: reasonById.get(item.rid) || "Risk Criteria"
         });
       }
-      const riskUnmatchedWhere = `ABS(amount) < ? AND ABS(amount) >= ? AND NOT ${riskWhereStr}`;
+      const riskUnmatchedWhere = `ABS(amount) < ? AND ABS(amount) >= ?${negCond} AND NOT ${riskWhereStr}`;
       const nonRiskAgg = await this.db.query(
         `SELECT COUNT(*) as cnt FROM population WHERE ${riskUnmatchedWhere}`,
         [upperLimit, ctt]
@@ -64940,7 +64967,7 @@ var SamplingService = class _SamplingService {
       const targetPercent = (config.paretoCoverage || 80) / 100;
       const targetValue = remPopValue * targetPercent;
       await updateProgress("Selecting largest items...");
-      const paretoItemsQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY ABS(amount) DESC`;
+      const paretoItemsQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC`;
       const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getParetoPickedRows(paretoItemsQuery, [upperLimit, ctt], targetValue);
       if (pickedRowIds.length > 0) {
         await updateProgress(`Fetching selected items (${pickedRowIds.length})...`);
@@ -64964,8 +64991,8 @@ var SamplingService = class _SamplingService {
     } else if (config.method === "Percentile") {
       const percent = config.percentileCount || 5;
       const limitCount = Math.max(1, Math.ceil(popSize * percent / 100));
-      const topQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY amount DESC LIMIT ?`;
-      const bottomQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY amount ASC LIMIT ?`;
+      const topQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY amount DESC LIMIT ?`;
+      const bottomQuery = `SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY amount ASC LIMIT ?`;
       const topItems = await this.db.query(topQuery, [upperLimit, ctt, limitCount]);
       const bottomItems = await this.db.query(bottomQuery, [upperLimit, ctt, limitCount]);
       const combined = [...topItems, ...bottomItems];
@@ -64986,7 +65013,7 @@ var SamplingService = class _SamplingService {
       }
     } else if (config.method === "Benford") {
       const benfordCount = config.benfordSampleSize || 50;
-      const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?`;
+      const whereCond = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
       const items = await this.getRandomSample(whereCond, [upperLimit, ctt], benfordCount, seed);
       sampleItems = items.map((item) => ({
         ...item,
@@ -64998,7 +65025,7 @@ var SamplingService = class _SamplingService {
         selectionReason: "Benford Review"
       }));
     } else if (config.method === "Grubbs") {
-      const grubbsItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
+      const grubbsItems = await this.db.query(`SELECT * FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY ABS(amount) DESC LIMIT 15`, [upperLimit, ctt]);
       sampleItems = grubbsItems.map((item) => ({
         ...item,
         bookValue: item.amount,
@@ -65011,7 +65038,7 @@ var SamplingService = class _SamplingService {
     } else if (config.method === "Systematic") {
       const step = Math.max(1, Math.floor(Number(config.systematicStep) || 10));
       const rowidRows = await this.db.query(
-        `SELECT rowid FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY rowid`,
+        `SELECT rowid FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY rowid`,
         [upperLimit, ctt]
       );
       const N = rowidRows.length;
@@ -65066,7 +65093,7 @@ var SamplingService = class _SamplingService {
         const N_rem = popSize - keyItems.length - trivialCount;
         if (N_rem > 1 && remPopValue > 0) {
           const stats = await this.db.query(
-            `SELECT AVG(ABS(amount)) as mean, AVG(ABS(amount)*ABS(amount)) as meanSq FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?`,
+            `SELECT AVG(ABS(amount)) as mean, AVG(ABS(amount)*ABS(amount)) as meanSq FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond}`,
             [upperLimit, ctt]
           );
           const mean = stats[0]?.mean || 0;
@@ -65091,8 +65118,15 @@ var SamplingService = class _SamplingService {
         const pm = config.tolerableMisstatement || 1;
         const interval2 = sampleSize > 0 && remPopValue > 0 ? remPopValue / sampleSize : Math.max(pm / rf, 1);
         await updateProgress(`Applying interval (${interval2.toFixed(2)})...`);
-        const musQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ? ORDER BY rowid`;
-        const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getMUSPickedRows(musQuery, [upperLimit, ctt], interval2, sampleSize);
+        const musQuery = `SELECT rowid, ABS(amount) as absAmt FROM population WHERE ABS(amount) < ? AND ABS(amount) >= ?${negCond} ORDER BY rowid`;
+        const musRng = new Mulberry32(seed);
+        const pickedRowIds = await this.db.MUS_and_Pareto_Helpers.getMUSPickedRows(
+          musQuery,
+          [upperLimit, ctt],
+          interval2,
+          sampleSize,
+          musRng.next() * interval2
+        );
         if (pickedRowIds.length > 0) {
           await updateProgress(`Fetching selected items (${pickedRowIds.length})...`);
           const results = [];
@@ -65114,7 +65148,7 @@ var SamplingService = class _SamplingService {
         }
       } else {
         await updateProgress(`Performing random selection (${sampleSize} items)...`);
-        const whereStr = `ABS(amount) < ? AND ABS(amount) >= ?`;
+        const whereStr = `ABS(amount) < ? AND ABS(amount) >= ?${negCond}`;
         const rawSampleItems = await this.getRandomSample(whereStr, [upperLimit, ctt], sampleSize, seed);
         sampleItems = rawSampleItems.map((item, idx) => ({
           ...item,
@@ -65133,9 +65167,13 @@ var SamplingService = class _SamplingService {
       originalRow: typeof item.originalRow === "string" ? JSON.parse(item.originalRow) : item.originalRow || []
     }));
     const interval = sampleItems.length > 0 ? remPopValue / sampleItems.length : 1;
+    keyItems.unshift(...negativeItems);
     const preResult = {
       populationSize: popSize,
       populationValue: popValue,
+      negativeCount: negativeItems.length,
+      negativeValue,
+      negativeItems,
       trivialCount,
       trivialValue,
       areTrivialExcluded: true,
@@ -65172,10 +65210,11 @@ var SamplingService = class _SamplingService {
     } else if (["RiskAssessment", "FixedRandom", "Systematic", "Pareto", "Percentile", "Grubbs", "Benford", "StopOrGo"].includes(config.method)) {
       pm = keyMisstatements + (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
       ub = pm;
-    } else if (["Random", "CVS", "Cluster"].includes(config.method)) {
+    } else if (["Random", "CVS"].includes(config.method)) {
       const sampleErrors = (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
       const n = results.samplingItems?.length || 1;
-      const N_rem = results.populationSize - (results.keyItems?.length || 0) - (results.trivialCount || 0);
+      const keyFromPool = (results.keyItems?.length || 0) - (results.negativeCount || 0);
+      const N_rem = results.populationSize - keyFromPool - (results.trivialCount || 0);
       const meanDiff = sampleErrors / n;
       pm = keyMisstatements + meanDiff * N_rem;
       let variance = (results.samplingItems || []).reduce((acc, item) => acc + Math.pow((item.difference || 0) - meanDiff, 2), 0);

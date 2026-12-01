@@ -56,6 +56,8 @@ export async function exportToExcel(
       populationValue: results.populationValue,
       trivialCount: results.trivialCount,
       trivialValue: results.trivialValue,
+      negativeCount: results.negativeCount,
+      negativeValue: results.negativeValue,
       areTrivialExcluded: results.areTrivialExcluded,
       sampleSize: results.sampleSize,
       sampleValue: results.sampleValue,
@@ -200,6 +202,12 @@ export async function exportToExcel(
     addSectionHeader(isUa ? '1. ПАРАМЕТРИ ГЕНЕРАЛЬНОЇ СУКУПНОСТІ' : '1. POPULATION PARAMETERS', 'FF0F172A');
     addDetailRow(isUa ? 'ГЕНЕРАЛЬНА СУКУПНІСТЬ' : 'TOTAL POPULATION', formatMoney(results.populationValue));
     addDetailRow(isUa ? 'Обсяг ген. сукупності' : 'Population Size', results.populationSize, '0');
+    // Credits are outside the value basis above: the working paper has to say
+    // so, otherwise the totals cannot be reconciled with the source file.
+    if ((results.negativeCount || 0) > 0) {
+        addDetailRow(isUa ? 'З них від’ємних (винесено на суцільну перевірку)' : 'Credit entries (examined in full)', results.negativeCount || 0, '0');
+        addDetailRow(isUa ? 'Сума від’ємних' : 'Credit entries value', formatMoney(results.negativeValue || 0));
+    }
     if (config.seed) addDetailRow(isUa ? 'Зерно генератора (Seed)' : 'Generator Seed', config.seed);
 
     sheet.addRow([]);

@@ -1,5 +1,5 @@
 
-export type SamplingMethod = 'StopOrGo' | 'MUS' | 'Attribute' | 'Random' | 'FixedRandom' | 'Systematic' | 'Cluster' | 'CVS' | 'Benford' | 'Pareto' | 'Percentile' | 'Grubbs' | 'RiskAssessment';
+export type SamplingMethod = 'StopOrGo' | 'MUS' | 'Attribute' | 'Random' | 'FixedRandom' | 'Systematic' | 'CVS' | 'Benford' | 'Pareto' | 'Percentile' | 'Grubbs' | 'RiskAssessment';
 export type CVSSubMethod = 'MeanPerUnit' | 'Difference' | 'Ratio';
 export type AnomalyMethod = 'ModifiedZ' | 'None';
 export type Language = 'en' | 'ua';
@@ -53,7 +53,6 @@ export interface SamplingConfig {
   
   clearlyTrivialThreshold: number; // Items below this are ignored
   riskFactor: 'High' | 'Moderate' | 'Low';
-  numberOfClusters?: number;
   seed?: number; // For reproducibility
   
   // New Params for additional methods
@@ -96,17 +95,8 @@ export interface SampledItem extends TransactionItem {
   difference: number;
   tainting: number;
   selectionReason?: string; // Generalized reason
-  clusterId?: number;
   anomalyScore?: number; // For Isolation Forest / Grubbs G-Score
   comments?: string; // Auditor comments
-}
-
-export interface ClusterMeta {
-  id: number;
-  min: number;
-  max: number;
-  count: number;
-  centroid: number;
 }
 
 // New Interface for Benford Analysis Details
@@ -133,7 +123,17 @@ export interface SamplingResult {
   populationSize: number;
   populationValue: number;
   trivialCount: number;
+  /** Sum of the moduli of the trivial items, the same basis as populationValue. */
   trivialValue: number;
+  /**
+   * Credit entries taken out of the value-based population (ISA 530 / AICPA:
+   * monetary selection assumes a growing cumulative sum). They are examined in
+   * full rather than sampled, and are not part of populationSize/populationValue.
+   * RiskAssessment leaves negatives in the pool, so these are empty there.
+   */
+  negativeCount?: number;
+  negativeValue?: number;
+  negativeItems?: SampledItem[];
   areTrivialExcluded: boolean;
   sampleSize: number;
   sampleValue: number;
@@ -157,7 +157,6 @@ export interface SamplingResult {
     median?: number;
     mad?: number;
   };
-  clusters?: ClusterMeta[];
   benfordStats?: BenfordStats;
 }
 
