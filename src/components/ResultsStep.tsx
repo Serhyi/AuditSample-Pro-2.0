@@ -503,7 +503,18 @@ const ResultsStep: React.FC<ResultsStepProps> = ({ results: currentResults, onRe
   return (
     <div className="space-y-8 animate-fade-in pb-12">
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-        <StatCard label={t('totalPop', lang)} value={`${currentResults.populationSize} ${t('items', lang)}`} subValue={formatMoney(currentResults.populationValue)} icon={<Database className="w-4 h-4" />} />
+        <StatCard
+          label={t('totalPop', lang)}
+          value={`${currentResults.populationSize} ${t('items', lang)}`}
+          subValue={
+            // Credits never entered the value basis, so the card says where
+            // they went instead of leaving the totals unexplained.
+            (currentResults.negativeCount || 0) > 0
+              ? `${formatMoney(currentResults.populationValue)} · ${t('negativeSplit', lang)}: ${currentResults.negativeCount} / ${formatMoney(currentResults.negativeValue || 0)}`
+              : formatMoney(currentResults.populationValue)
+          }
+          icon={<Database className="w-4 h-4" />}
+        />
         
         <div className="bg-white p-6 rounded-[1.5rem] border border-slate-200 shadow-sm flex flex-col relative overflow-hidden group hover:shadow-md transition-all">
           <div className="text-brand-600 text-[10px] font-black uppercase tracking-[0.15em] mb-4 flex items-center gap-2">

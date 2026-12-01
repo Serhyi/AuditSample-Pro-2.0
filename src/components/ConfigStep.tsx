@@ -36,7 +36,7 @@ interface NumberInputProps {
 const getMethodName = (method: string, lang: Language) => {
     const map: Record<string, string> = {
         'MUS': 'musName', 'Random': 'randomName', 'Attribute': 'attrName', 'StopOrGo': 'stopOrGoName',
-        'FixedRandom': 'fixedRandomName', 'Systematic': 'systematicName', 'Cluster': 'clusterName', 'CVS': 'cvsName', 'Benford': 'benfordName',
+        'FixedRandom': 'fixedRandomName', 'Systematic': 'systematicName', 'CVS': 'cvsName', 'Benford': 'benfordName',
         'Pareto': 'paretoName', 'Percentile': 'percentileName', 'Grubbs': 'grubbsName', 'RiskAssessment': 'riskAssessmentName'
     };
     const key = map[method] || method;
@@ -79,10 +79,10 @@ const ConfigStep: React.FC<ConfigStepProps> = ({ config, setConfig, totalPopulat
 
   const getAnomalyDesc = () => { switch (config.anomalyMethod) { case 'ModifiedZ': return t('anomDescModZ', lang); case 'None': return t('anomDescNone', lang); default: return ''; } };
 
-  const showSeed = ['StopOrGo', 'MUS', 'CVS', 'Cluster', 'Random', 'FixedRandom', 'Systematic', 'Attribute', 'RiskAssessment'].includes(config.method);
-  const showPM = ['MUS', 'CVS', 'Cluster', 'Random', 'FixedRandom'].includes(config.method);
-  const showTrivial = ['StopOrGo', 'MUS', 'CVS', 'Cluster', 'Random', 'FixedRandom', 'Systematic', 'RiskAssessment'].includes(config.method);
-  const showAnomalySelect = ['CVS', 'Cluster', 'Random', 'FixedRandom'].includes(config.method);
+  const showSeed = ['StopOrGo', 'MUS', 'CVS', 'Random', 'FixedRandom', 'Systematic', 'Attribute', 'RiskAssessment'].includes(config.method);
+  const showPM = ['MUS', 'CVS', 'Random', 'FixedRandom'].includes(config.method);
+  const showTrivial = ['StopOrGo', 'MUS', 'CVS', 'Random', 'FixedRandom', 'Systematic', 'RiskAssessment'].includes(config.method);
+  const showAnomalySelect = ['CVS', 'Random', 'FixedRandom'].includes(config.method);
   const showConfidence = config.method === 'MUS' || config.method === 'CVS' || config.method === 'Random';
   const showStopOrGoParams = config.method === 'StopOrGo';
   const showAttributeParams = config.method === 'Attribute';

@@ -248,6 +248,12 @@ async function startTask() {
                           // Normalize on import: dates become ISO strings and
                           // numeric text becomes numbers, so every consumer
                           // (display, sampling, export) gets typed values.
+                          // A zero row carries no audit value and no risk:
+                          // it cannot be sampled, cannot be misstated by an
+                          // amount, and only inflates the population count.
+                          // Unparsable amounts are dropped for the same reason.
+                          if (!Number.isFinite(amountVal) || amountVal === 0) continue;
+
                           const rowArray = Array.isArray(row) ? row.map((c: any) => normalizeCellValue(c, monthFirst)) : [];
 
                           stmt.run([String(idv), toIsoDate(dtv, monthFirst), amountVal, amountVal, amountVal, JSON.stringify(rowArray)]);
@@ -340,6 +346,10 @@ async function startTask() {
                    const dateVal = toIsoDate(dt, monthFirst);
                    const amountVal = parseAmount(typeof amtRaw === 'object' && amtRaw !== null && 'text' in amtRaw ? amtRaw.text : (typeof amtRaw === 'object' && amtRaw !== null && 'result' in amtRaw ? amtRaw.result : amtRaw));
                    
+                   // Zero and unparsable amounts are not part of the population:
+                   // see the CSV branch above.
+                   if (!Number.isFinite(amountVal) || amountVal === 0) continue;
+
                    const cleanRowArray = r.map((v: any) => normalizeCellValue(v, monthFirst));
                    
                    stmt.run([idVal, dateVal, amountVal, amountVal, amountVal, JSON.stringify(cleanRowArray)]);

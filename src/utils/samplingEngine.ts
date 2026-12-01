@@ -84,15 +84,16 @@ export function calculateExtrapolation(results: SamplingResult, config: Sampling
     } else if (config.method === 'RiskAssessment' || config.method === 'FixedRandom' || config.method === 'Systematic' || config.method === 'Pareto' || config.method === 'Percentile' || config.method === 'Grubbs' || config.method === 'Benford' || config.method === 'StopOrGo') {
         pm = keyMisstatements + (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
         ub = pm;
-    } else if (config.method === 'Random' || config.method === 'CVS' || config.method === 'Cluster') {
+    } else if (config.method === 'Random' || config.method === 'CVS') {
         const sampleErrors = (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
         const n = results.samplingItems?.length || 1;
-        const N_rem = Math.max(0, results.populationSize - (results.keyItems?.length || 0) - (results.trivialCount || 0));
+        const keyFromPool = (results.keyItems?.length || 0) - (results.negativeCount || 0);
+        const N_rem = Math.max(0, results.populationSize - keyFromPool - (results.trivialCount || 0));
         const meanDiff = sampleErrors / n;
         
         pm = keyMisstatements + (meanDiff * N_rem);
         
-        if (config.method === 'Random' || config.method === 'CVS' || config.method === 'Cluster') {
+        if (config.method === 'Random' || config.method === 'CVS') {
             let variance = (results.samplingItems || []).reduce((acc, item) => acc + Math.pow((item.difference || 0) - meanDiff, 2), 0);
             if (n > 1) {
                 variance = variance / (n - 1);
@@ -115,27 +116,54 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
     if (!population || population.length === 0) {
         throw new Error('Population cannot be empty');
     }
-    
-    const popValue = population.reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
-    
-    const keyItems: SampledItem[] = [];
-    const trivialItems: TransactionItem[] = [];
-    const regularItems: TransactionItem[] = [];
-    
-    let trivialCount = 0;
-    let trivialValue = 0;
-    
+
     // RiskAssessment never splits off key items: it is not a value-based
     // method, so an amount alone says nothing about the risk of an entry.
     // Everything above the clearly-trivial threshold goes into one pool.
     const isRisk = config.method === 'RiskAssessment';
 
+    // Credit (negative) entries leave the value-based population. Monetary
+    // selection walks a cumulative sum of money units and assumes it only
+    // grows; a credit reverses it, so AICPA/ISA 530 practice is to take the
+    // negatives out and examine them separately rather than by their modulus.
+    // RiskAssessment keeps them: there the risk is the circumstance of the
+    // entry, not its sign, and a credit note on a holiday is still a hit.
+    const negativeItems: SampledItem[] = [];
+    const valuePool: TransactionItem[] = [];
     population.forEach((item) => {
+        if (!isRisk && item.amount < 0) {
+            negativeItems.push({
+                ...item,
+                bookValue: item.amount,
+                auditedValue: '',
+                difference: item.amount,
+                tainting: 1,
+                isKeyItem: true,
+                selectionReason: 'Negative (credit)'
+            });
+        } else {
+            valuePool.push(item);
+        }
+    });
+    const negativeValue = negativeItems.reduce((acc, curr) => acc + curr.amount, 0);
+
+    // Every item left in the pool is non-negative for the value-based methods,
+    // so the modulus is a no-op there and only matters for RiskAssessment.
+    const popValue = valuePool.reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
+
+    const keyItems: SampledItem[] = [];
+    const trivialItems: TransactionItem[] = [];
+    const regularItems: TransactionItem[] = [];
+
+    let trivialCount = 0;
+    let trivialValue = 0;
+
+    valuePool.forEach((item) => {
         if (isRisk) {
             if (config.clearlyTrivialThreshold && Math.abs(item.amount) < config.clearlyTrivialThreshold) {
                 if (trivialItems.length < 10) trivialItems.push(item);
                 trivialCount++;
-                trivialValue += item.amount;
+                trivialValue += Math.abs(item.amount);
             } else {
                 regularItems.push(item);
             }
@@ -144,7 +172,7 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
         if (config.clearlyTrivialThreshold && Math.abs(item.amount) < config.clearlyTrivialThreshold) {
             if (trivialItems.length < 10) trivialItems.push(item);
             trivialCount++;
-            trivialValue += item.amount;
+            trivialValue += Math.abs(item.amount);
         } else if (
             config.method === 'MUS' &&
             config.tolerableMisstatement &&
@@ -163,7 +191,7 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
             });
         } else if (
             config.anomalyMethod !== 'None' &&
-            ['Random', 'FixedRandom', 'CVS', 'Cluster', 'RiskAssessment'].includes(config.method) &&
+            ['Random', 'FixedRandom', 'CVS', 'RiskAssessment'].includes(config.method) &&
             config.tolerableMisstatement &&
             Math.abs(item.amount) >= config.tolerableMisstatement
         ) {
@@ -185,7 +213,10 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
     const rng = new Mulberry32(config.seed ?? Math.floor(Math.random() * 100000));
 
     let sampleSize = 10;
-    const remPopValue = popValue - keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0) - Math.abs(trivialValue);
+    // trivialValue is a sum of moduli, the same basis as popValue, so the
+    // deduction is exact. Taking Math.abs() of a signed total here would
+    // subtract a different number from the one that went in.
+    const remPopValue = popValue - keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0) - trivialValue;
 
     let sampleItems: SampledItem[] = [];
     let riskCriteriaHits: RiskCounts | undefined;
@@ -295,6 +326,11 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
             const expansionFactor = getExpansionFactor(config.confidenceLevel);
             const denominator = Math.max(pm - expectedMisstatement * expansionFactor, pm * 0.01);
             sampleSize = Math.ceil((remPopValue * rf) / denominator);
+            // A sample cannot be larger than the pool it is drawn from, and the
+            // interval below is derived from this number: capping it after the
+            // interval was computed would give the two engines different
+            // intervals on the same data.
+            if (sampleSize > regularItems.length) sampleSize = regularItems.length;
             if (sampleSize > 5000) sampleSize = 5000;
 
             // Інтервал відбору узгоджуємо з фактичним (можливо обмеженим) розміром
@@ -328,6 +364,86 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
                     selectionReason: 'MUS Hit'
                 };
             });
+
+        } else if (config.method === 'Pareto') {
+            // Deterministic: largest moduli first until the cumulative value
+            // reaches the requested share of the residual population.
+            const target = remPopValue * ((config.paretoCoverage || 80) / 100);
+            const ordered = regularItems.slice().sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+            let covered = 0;
+            sampleItems = [];
+            for (const item of ordered) {
+                if (covered >= target) break;
+                covered += Math.abs(item.amount);
+                sampleItems.push({
+                    ...item,
+                    bookValue: item.amount,
+                    auditedValue: '',
+                    difference: item.amount,
+                    tainting: 1,
+                    isSampled: true,
+                    selectionReason: 'Pareto (Top)'
+                });
+                if (sampleItems.length >= 5000) break;
+            }
+            sampleSize = sampleItems.length;
+
+        } else if (config.method === 'Percentile') {
+            // Both tails of the signed distribution, counted off the whole
+            // population so the share means what the setting says.
+            const percent = config.percentileCount || 5;
+            const limitCount = Math.max(1, Math.ceil((valuePool.length * percent) / 100));
+            const byAmount = regularItems.slice().sort((a, b) => b.amount - a.amount);
+            const top = byAmount.slice(0, limitCount);
+            const bottom = byAmount.slice(Math.max(0, byAmount.length - limitCount));
+            const seen = new Set<string | number>();
+            sampleItems = [];
+            for (const item of [...top, ...bottom]) {
+                if (seen.has(item.id)) continue;
+                seen.add(item.id);
+                sampleItems.push({
+                    ...item,
+                    bookValue: item.amount,
+                    auditedValue: '',
+                    difference: item.amount,
+                    tainting: 1,
+                    isSampled: true,
+                    selectionReason: 'Percentile Tail'
+                });
+            }
+            sampleSize = sampleItems.length;
+
+        } else if (config.method === 'Benford') {
+            // A seeded random draw for first-digit review: the digit test is a
+            // judgement made on the drawn entries, not a selection rule.
+            const benfordCount = config.benfordSampleSize || 50;
+            sampleItems = getRandomSamples(regularItems, benfordCount).map(item => ({
+                ...item,
+                bookValue: item.amount,
+                auditedValue: '' as const,
+                difference: item.amount,
+                tainting: 1,
+                isSampled: true,
+                selectionReason: 'Benford Review'
+            }));
+            sampleSize = sampleItems.length;
+
+        } else if (config.method === 'Grubbs') {
+            // The 15 largest moduli: the candidates an outlier test would rank
+            // first, handed to the auditor for examination.
+            sampleItems = regularItems.slice()
+                .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
+                .slice(0, 15)
+                .map(item => ({
+                    ...item,
+                    bookValue: item.amount,
+                    auditedValue: '' as const,
+                    difference: item.amount,
+                    tainting: 1,
+                    isSampled: true,
+                    selectionReason: 'Grubbs Outlier'
+                }));
+            sampleSize = sampleItems.length;
 
         } else if (config.method === 'Systematic') {
             // Систематична вибірка з фіксованим кроком: i_n = старт + (n - 1) × k.
@@ -405,9 +521,19 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
 
     const interval = sampleItems.length > 0 ? (remPopValue / sampleItems.length) : 1;
 
+    // Credits join the 100%-examined group only after the residual value has
+    // been computed: they were never part of popValue, so subtracting them
+    // again would shrink the basis twice.
+    keyItems.unshift(...negativeItems);
+
     const preResult: SamplingResult = {
-        populationSize: population.length,
+        // The value pool, not the imported file: credits are reported on their
+        // own line so the totals on screen add up to what was sampled.
+        populationSize: valuePool.length,
         populationValue: popValue,
+        negativeCount: negativeItems.length,
+        negativeValue,
+        negativeItems,
         trivialCount: trivialCount,
         trivialValue: trivialValue,
         areTrivialExcluded: true,
