@@ -102,7 +102,12 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
     // Residual population: the same expression the engines use, so the
     // substitution printed here is the arithmetic that was actually run.
     // trivialValue is a sum of moduli, so it is subtracted as it stands.
-    const keyValue = results.keyItems.reduce((acc, curr) => acc + Math.abs(curr.amount), 0);
+    // Credits sit in keyItems so the auditor can work on them, but they are
+    // outside populationValue: counting their modulus here would deduct
+    // 15 000 that was never added, and report a residual value short by it.
+    const keyValue = results.keyItems
+        .filter(i => i.amount >= 0)
+        .reduce((acc, curr) => acc + curr.amount, 0);
     const bv = results.populationValue - keyValue - results.trivialValue;
     const pm = config.tolerableMisstatement || 1;
 
@@ -121,6 +126,10 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         const denomStr = formatMoney(denominator);
 
         vars[isUa ? 'Залишкова сукупність (BV):' : 'Residual Book Value (BV):'] = bvStr;
+        if ((results.negativeCount || 0) > 0) {
+            vars[isUa ? 'Від’ємні виключено:' : 'Credits excluded:'] =
+                `${results.negativeCount} ${isUa ? 'ел. на' : 'items,'} ${formatMoney(results.negativeValue || 0)}`;
+        }
         vars[isUa ? `Коефіцієнт RF (${config.confidenceLevel}%):` : `Reliability Factor RF (${config.confidenceLevel}%):`] = rf;
         vars[isUa ? 'Допустиме викривлення (PM):' : 'Tolerable Misstatement (PM):'] = pmStr;
 
@@ -131,8 +140,14 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         // one number and has to take on trust what was taken out of it.
         const bvParts = [`${formatMoney(results.populationValue)}`];
         if (keyValue > 0) bvParts.push(`${formatMoney(keyValue)} (${isUa ? 'ключові' : 'key items'})`);
+        // Stated rather than deducted: the credits are already out of the basis.
+        const creditNote = (results.negativeCount || 0) > 0
+            ? (isUa
+                ? `\nВід’ємні виключено до розрахунку: ${results.negativeCount} ел. на ${formatMoney(results.negativeValue || 0)}`
+                : `\nCredits excluded before the calculation: ${results.negativeCount} items, ${formatMoney(results.negativeValue || 0)}`)
+            : '';
         if (results.trivialValue > 0) bvParts.push(`${formatMoney(results.trivialValue)} (${isUa ? 'ВНС' : 'trivial'})`);
-        const bvLine = bvParts.length > 1 ? `BV = ${bvParts.join(' − ')} = ${bvStr}\n` : '';
+        const bvLine = (bvParts.length > 1 ? `BV = ${bvParts.join(' − ')} = ${bvStr}` : '') + creditNote;
 
         let nLines: string;
         if (expectedMisstatement > 0) {
@@ -157,7 +172,7 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
                 ? `\nІнтервал відбору = ${bvStr} / ${actualN} = ${formatMoney(bv / actualN)}`
                 : `\nSampling interval = ${bvStr} / ${actualN} = ${formatMoney(bv / actualN)}`)
             : '';
-        subst = `${bvLine}${nLines}${tail}${intervalLine}`;
+        subst = `${bvLine ? bvLine + '\n' : ''}${nLines}${tail}${intervalLine}`;
     } else if (config.method === 'Random' || config.method === 'FixedRandom') {
         vars[methodStr] = config.method;
         if (config.method === 'Random') {
@@ -168,15 +183,16 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         subst = `n = ${results.samplingItems.length}`;
     } else if (config.method === 'Systematic') {
         const sysStep = Math.max(1, Math.floor(config.systematicStep || 10));
-        const sysN = Math.max(1, results.populationSize - results.trivialCount - (results.keyItems?.length || 0));
-        const sysStart = (Math.floor(config.seed || 0) % sysN) + 1;
+        const sysKeyFromPool = (results.keyItems?.length || 0) - (results.negativeCount || 0);
+        const sysN = Math.max(1, results.populationSize - results.trivialCount - sysKeyFromPool);
+        const sysStart = (((Math.floor(config.seed || 0) % sysStep) + sysStep) % sysStep) + 1;
         vars[methodStr] = config.method;
         vars[isUa ? 'Зерно генератора (Seed):' : 'Seed:'] = config.seed || 0;
         vars[isUa ? 'Залишкова сукупність (N):' : 'Residual Population (N):'] = sysN;
-        vars[isUa ? 'Початковий елемент (старт = seed mod N + 1):' : 'Starting Item (start = seed mod N + 1):'] = sysStart;
+        vars[isUa ? 'Початковий елемент (старт = seed mod k + 1):' : 'Starting Item (start = seed mod k + 1):'] = sysStart;
         vars[isUa ? 'Крок відбору (k):' : 'Selection Step (k):'] = sysStep;
         vars[isUa ? 'Кількість відібраних елементів (n):' : 'Sample Size (n):'] = results.samplingItems.length;
-        subst = `start = ${config.seed || 0} mod ${sysN} + 1 = ${sysStart}\niₙ = ${sysStart} + (n − 1) × ${sysStep}\nn = ${results.samplingItems.length}`;
+        subst = `start = ${config.seed || 0} mod ${sysStep} + 1 = ${sysStart}\niₙ = ${sysStart} + (n − 1) × ${sysStep}\nN = ${sysN}, n = ${results.samplingItems.length}`;
     } else if (config.method === 'CVS') {
         vars[isUa ? 'Залишкова сукупність (BV):' : 'Residual Book Value (BV):'] = bvStr;
         vars[confLevelStr] = `${config.confidenceLevel}%`;
