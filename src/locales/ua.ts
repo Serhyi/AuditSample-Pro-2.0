@@ -1,6 +1,7 @@
+import { APP_VERSION } from '../version';
 
 export const ua = {
-  appVersion: "ВЕРСІЯ 2.0.3",
+  appVersion: `ВЕРСІЯ ${APP_VERSION}`,
   appTitle: "AuditSample Pro",
   appSubtitle: "Інструмент згідно МСА 530",
   isaCompliant: "ВІДПОВІДНІСТЬ МСА 530",

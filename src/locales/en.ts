@@ -1,6 +1,7 @@
+import { APP_VERSION } from '../version';
 
 export const en = {
-  appVersion: "VERSION 2.0.3",
+  appVersion: `VERSION ${APP_VERSION}`,
   appTitle: "AuditSample Pro",
   appSubtitle: "ISA 530 Compliant Tool",
   isaCompliant: "ISA 530 COMPLIANT",
