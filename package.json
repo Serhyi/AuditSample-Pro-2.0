@@ -23,7 +23,8 @@
     "test:ui": "vitest --ui",
     "coverage": "vitest run --coverage",
     "electron:dev": "npm run build:main && npm run build:worker && concurrently \"npm run dev\" \"wait-on http://localhost:3000 && electron .\"",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "release:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-win.ps1"
   },
   "dependencies": {
     "@types/papaparse": "^5.5.2",
@@ -85,6 +86,7 @@
     "directories": {
       "output": "release"
     },
+    "forceCodeSigning": true,
     "files": [
       "dist/**/*",
       "main.cjs",
@@ -102,7 +104,18 @@
       "target": [
         "portable",
         "nsis"
-      ]
+      ],
+      "signAndEditExecutable": true,
+      "signtoolOptions": {
+        "certificateSha1": "C82BE4B3CE82514C9D9E7142EC03FB72715FE2A0",
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "rfc3161TimeStampServer": "http://time.certum.pl",
+        "publisherName": [
+          "Marinchenko and Partners Audit Firm LLC"
+        ]
+      }
     },
     "nsis": {
       "oneClick": false,
