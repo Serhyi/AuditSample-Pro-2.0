@@ -260,7 +260,7 @@ export const en = {
   colAmount: "Amount",
   colDate: "Date",
   defaultColumn: "Column",
-  importXlsx: "IMPORT XLSX",
+  importXlsx: "IMPORT SAMPLE XLSX",
   fileError: "File Error: ",
   validationError: "VALIDATION ERROR",
   valErrorAdjustParams: "Check column settings. Found {0} valid records.",

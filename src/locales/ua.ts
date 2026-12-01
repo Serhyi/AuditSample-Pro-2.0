@@ -260,7 +260,7 @@ export const ua = {
   colAmount: "Сума",
   colDate: "Дата",
   defaultColumn: "Стовпець",
-  importXlsx: "ІМПОРТ XLSX",
+  importXlsx: "ІМПОРТ ВИБІРКИ XLSX",
   fileError: "Помилка читання файлу: ",
   validationError: "ПОМИЛКА ВАЛІДАЦІЇ",
   valErrorAdjustParams: "Перевірте налаштування стовпців. Знайдено {0} коректних записів.",
