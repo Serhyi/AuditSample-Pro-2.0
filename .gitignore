@@ -13,3 +13,8 @@ coverage/
 
 # License files
 *.asp
+
+# graphify build output: regenerated from the sources by /graphify, and the
+# cache under it is machine-specific. Share the graph through the tool, not
+# through the repository.
+graphify-out/
