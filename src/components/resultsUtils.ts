@@ -336,10 +336,13 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         vars[confLevelStr] = `${config.confidenceLevel}%`;
         vars[isUa ? 'Допустимий ступінь відхилення (TDR):' : 'Tolerable Deviation Rate (TDR):'] = `${config.tolerableDeviationRate || 5}%`;
         vars[isUa ? 'Очікуваний ступінь відхилення (EDR):' : 'Expected Deviation Rate (EDR):'] = `${config.expectedDeviationRate || 0}%`;
+        vars[isUa ? 'Ризик надмірної довіри (ROR):' : 'Risk of Over-Reliance (ROR):'] = `${100 - config.confidenceLevel}%`;
         vars[isUa ? 'Кількість відібраних елементів (n):' : 'Sample Size (n):'] = results.samplingItems.length;
+        // The upper limit is the Poisson factor for the deviations found over
+        // the items actually tested (statistics/attribute.ts).
         subst = isUa
-            ? `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}`
-            : `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}`;
+            ? `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}\nВерхня межа = λ(k; ${config.confidenceLevel}%) / n перевірених, k — кількість відхилень`
+            : `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}\nUpper limit = λ(k; ${config.confidenceLevel}%) / n tested, k = deviations found`;
     } else if (config.method === 'StopOrGo') {
         vars[methodStr] = config.method;
         vars[isUa ? 'Початковий розмір (Етап 1):' : 'Initial Size (Stage 1):'] = config.stopOrGoInitialSize || 50;

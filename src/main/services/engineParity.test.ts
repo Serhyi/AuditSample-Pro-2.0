@@ -105,6 +105,24 @@ describe('web and packaged engines agree', () => {
     expect(exe.grubbsStats.testedCount).toBe(web.grubbsStats!.testedCount);
   }, 60000);
 
+  it('Attribute: whole population, same size, trivial cut-off ignored', async () => {
+    // A cut-off left over from another method is hidden for Attribute and
+    // must not narrow a test of controls.
+    const config = cfg({ method: 'Attribute', confidenceLevel: 95, tolerableDeviationRate: 5,
+      expectedDeviationRate: 0, clearlyTrivialThreshold: 50000 });
+    const web = runSampling(population, config);
+    const exe = await service.runSampling(config);
+
+    for (const r of [web, exe]) {
+      expect(r.trivialCount).toBe(0);
+      expect(r.populationSize).toBe(121);    // every non-negative entry
+      expect(r.samplingItems.length).toBe(60); // -ln(0.05) / 5% = 59.9
+      // Nothing tested yet: no deviations, no evidence for reliance.
+      expect(r.projectedMisstatement).toBe(0);
+      expect(r.upperMisstatementBound).toBe(100);
+    }
+  }, 60000);
+
   it('repeats the same MUS sample for the same seed', async () => {
     const config = cfg({ method: 'MUS' });
     const a = await service.runSampling(config);

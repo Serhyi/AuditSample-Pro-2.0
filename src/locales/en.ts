@@ -151,6 +151,7 @@ export const en = {
   riskLowBtn: "Low (10%)",
   riskModBtn: "Moderate (5%)",
   riskHighBtn: "High (1%)",
+  attrTested: "Tested:",
   attrRiskHelp: "Risk that auditor mistakenly concludes a control is effective.",
   tdrLabel: "Tolerable Deviation Rate (TDR)",
   tdrDesc: "Maximum allowable % of control deviations.",

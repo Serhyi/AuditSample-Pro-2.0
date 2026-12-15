@@ -146,3 +146,40 @@ describe('single export', () => {
     expect((row.getCell(2).fill as any).fgColor.argb).toBe('FFFFF3B0');
   });
 });
+
+describe('attribute conclusion', () => {
+  const attrState = (items: any[]) => ({
+    ...state,
+    // tolerableMisstatement is money; the conclusion must not read it.
+    config: { ...state.config, method: 'Attribute', confidenceLevel: 95, tolerableDeviationRate: 5,
+      expectedDeviationRate: 0, tolerableMisstatement: 4443231 },
+    results: { ...state.results, sampleSize: items.length, samplingItems: items }
+  });
+  const item = (i: number, audited: number | '') => ({
+    id: String(i), amount: 100, bookValue: 100, auditedValue: audited,
+    difference: audited === '' ? 100 : 100 - audited, date: '2025-07-01', originalRow: [String(i), '100', '2025-07-01']
+  });
+  const conclusion = async (items: any[]) => {
+    await exportToExcel(attrState(items), 'a.xlsx', 'ua');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(captured!);
+    const lines: string[] = [];
+    wb.getWorksheet('Опис та результат')!.eachRow(r => r.eachCell(c => lines.push(String(c.value ?? ''))));
+    return lines.join('\n');
+  };
+
+  it('is acceptable only when the limit is within the tolerable deviation rate', async () => {
+    const clean = await conclusion(Array.from({ length: 60 }, (_, i) => item(i, 100)));
+    expect(clean).toContain('ДОПУСТИМИЙ РИЗИК');
+    expect(clean).toContain('(5%)');
+
+    const oneDeviation = await conclusion(Array.from({ length: 60 }, (_, i) => item(i, i === 0 ? 90 : 100)));
+    expect(oneDeviation).toContain('НЕПРИЙНЯТНИЙ РИЗИК');
+  });
+
+  it('draws no conclusion until the whole sample is tested', async () => {
+    const partial = await conclusion(Array.from({ length: 60 }, (_, i) => item(i, i < 10 ? 100 : '')));
+    expect(partial).toContain('ОЦІНКА НЕЗАВЕРШЕНА');
+    expect(partial).toContain('10 / 60');
+  });
+});

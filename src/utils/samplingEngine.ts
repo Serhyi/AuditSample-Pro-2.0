@@ -2,6 +2,7 @@ import { TransactionItem, SamplingConfig, SamplingResult, SampledItem, BenfordSt
 import { Mulberry32 } from '../statistics/prng';
 import { formatIsoDate, formatNumber } from '../utils/locale';
 import { getReliabilityFactor, getZScore, getExpansionFactor } from '../statistics/reliabilityFactor';
+import { evaluateAttribute } from '../statistics/attribute';
 import { leadingDigit, benfordStats, anomalousDigits } from '../statistics/benford';
 import { findGrubbsOutliers, grubbsInputFromValues, GrubbsResult, GRUBBS_MAX_OUTLIERS } from '../statistics/grubbs';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, riskCriteriaOptions, evaluateRiskFlags, anyFlag, emptyCounts, RiskFlags, RiskCounts } from './riskSelection';
@@ -79,10 +80,11 @@ export function calculateExtrapolation(results: SamplingResult, config: Sampling
     let ub = basicPrecision + pm;
 
     if (config.method === 'Attribute') {
-        const errors = (results.samplingItems || []).filter(item => Math.abs(item.difference || 0) > 0.001).length;
-        const total = (results.samplingItems || []).length || 1;
-        pm = (errors / total) * 100;
-        ub = ((errors + rf) / total) * 100;
+        // Rates in %, over tested items only; upper limit from the Poisson
+        // factor for the number of deviations actually found.
+        const attr = evaluateAttribute(results.samplingItems, config.confidenceLevel);
+        pm = attr.rate;
+        ub = attr.upper;
     } else if (config.method === 'RiskAssessment' || config.method === 'FixedRandom' || config.method === 'Systematic' || config.method === 'Pareto' || config.method === 'Percentile' || config.method === 'Grubbs' || config.method === 'Benford' || config.method === 'StopOrGo') {
         pm = keyMisstatements + (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
         ub = pm;
@@ -123,6 +125,10 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
     // method, so an amount alone says nothing about the risk of an entry.
     // Everything above the clearly-trivial threshold goes into one pool.
     const isRisk = config.method === 'RiskAssessment';
+    // A test of controls covers every transaction the control applies to: a
+    // small amount says nothing about whether the control operated, so the
+    // clearly-trivial cut-off (hidden for this method) must not narrow it.
+    const trivialThreshold = config.method === 'Attribute' ? 0 : config.clearlyTrivialThreshold;
 
     // Credit (negative) entries leave the value-based population. Monetary
     // selection walks a cumulative sum of money units and assumes it only
@@ -162,7 +168,7 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
 
     valuePool.forEach((item) => {
         if (isRisk) {
-            if (config.clearlyTrivialThreshold && Math.abs(item.amount) < config.clearlyTrivialThreshold) {
+            if (trivialThreshold && Math.abs(item.amount) < trivialThreshold) {
                 if (trivialItems.length < 10) trivialItems.push(item);
                 trivialCount++;
                 trivialValue += Math.abs(item.amount);
@@ -171,7 +177,7 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
             }
             return;
         }
-        if (config.clearlyTrivialThreshold && Math.abs(item.amount) < config.clearlyTrivialThreshold) {
+        if (trivialThreshold && Math.abs(item.amount) < trivialThreshold) {
             if (trivialItems.length < 10) trivialItems.push(item);
             trivialCount++;
             trivialValue += Math.abs(item.amount);
