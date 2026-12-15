@@ -1,5 +1,6 @@
 import { DatabaseService } from './DatabaseService';
 import { getReliabilityFactor, getZScore, getExpansionFactor } from '../../statistics/reliabilityFactor';
+import { evaluateAttribute } from '../../statistics/attribute';
 import { Mulberry32 } from '../../statistics/prng';
 import { DEFAULT_HOLIDAYS, sanitizeHolidays, splitHolidays } from '../../utils/holidays';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, RiskFlags, RiskCounts } from '../../utils/riskSelection';
@@ -184,7 +185,10 @@ export class SamplingService {
 
     const seed = Math.floor(Number(config.seed)) || 0;
     const tm = Number(config.tolerableMisstatement) || 0;
-    const ctt = Number(config.clearlyTrivialThreshold) || 0;
+    // Attribute: a test of controls covers every transaction, whatever its
+    // amount; the clearly-trivial cut-off is hidden there and must not apply.
+    // Mirrors runSampling() in utils/samplingEngine.ts.
+    const ctt = config.method === 'Attribute' ? 0 : (Number(config.clearlyTrivialThreshold) || 0);
     const isAnomalyDisabled = config.anomalyMethod === 'None';
     // ISA 530: for MUS, items >= PM are individually significant and must be
     // audited 100%. They are always separated regardless of anomaly settings.
@@ -670,10 +674,11 @@ export class SamplingService {
     let ub = basicPrecision + pm;
 
     if (config.method === 'Attribute') {
-        const errors = (results.samplingItems || []).filter((item: any) => Math.abs(item.difference || 0) > 0.001).length;
-        const total = (results.samplingItems || []).length || 1;
-        pm = (errors / total) * 100;
-        ub = ((errors + rf) / total) * 100;
+        // Rates in %, over tested items only; upper limit from the Poisson
+        // factor for the number of deviations actually found.
+        const attr = evaluateAttribute(results.samplingItems, config.confidenceLevel);
+        pm = attr.rate;
+        ub = attr.upper;
     } else if (['RiskAssessment', 'FixedRandom', 'Systematic', 'Pareto', 'Percentile', 'Grubbs', 'Benford', 'StopOrGo'].includes(config.method)) {
         pm = keyMisstatements + (results.samplingItems || []).reduce((acc: any, item: any) => acc + (item.difference || 0), 0);
         ub = pm;

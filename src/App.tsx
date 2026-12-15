@@ -8,6 +8,7 @@ import { LicenseActivationModal } from './components/LicenseActivationModal';
 import { UpgradeModal } from './components/UpgradeModal';
 import { TransactionItem, SamplingConfig, SamplingResult, ColumnIndices, Language } from './types';
 import { runSampling } from './utils/samplingEngine';
+import { rorToConfidence } from './statistics/attribute';
 import { t } from './utils/translations';
 import { useAppStorage } from './contexts/StorageContext';
 import { usePopulationAdapter } from './adapters/usePopulationAdapter';
@@ -455,6 +456,17 @@ const App: React.FC = () => {
     if (finalConfig.holidays.length === 0) finalConfig.holidays = DEFAULT_HOLIDAYS;
     if (finalConfig.clearlyTrivialThreshold === undefined || finalConfig.clearlyTrivialThreshold === null) {
         finalConfig.clearlyTrivialThreshold = Math.floor(finalConfig.tolerableMisstatement * 0.05);
+    }
+    // Attribute: the ROR chosen on screen is the confidence the sample is sized
+    // and evaluated at; the confidence selector is hidden for this method, so a
+    // value left from another method must not apply. The rates are written out
+    // so the exported snapshot states exactly what the run used.
+    if (finalConfig.method === 'Attribute') {
+        finalConfig.riskFactor = finalConfig.riskFactor || 'Moderate';
+        finalConfig.confidenceLevel = rorToConfidence(finalConfig.riskFactor);
+        finalConfig.tolerableDeviationRate = finalConfig.tolerableDeviationRate ?? 5;
+        finalConfig.expectedDeviationRate = finalConfig.expectedDeviationRate ?? 0;
+        finalConfig.clearlyTrivialThreshold = 0;
     }
 
     try {
