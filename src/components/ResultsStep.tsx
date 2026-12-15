@@ -32,6 +32,7 @@ const SyncedScrollContainer = ({ children, setRefs, syncScrollRef }: any) => {
 
 import { SampledItem, SamplingResult, SamplingConfig, Language, ColumnIndices, GlobalSettings } from '../types';
 import { LicensePayload } from '../licensing/LicenseTypes';
+import { evaluateAttribute } from '../statistics/attribute';
 import { calculateExtrapolation, formatMoney, formatDate, smartFormat, methodsSupportingAnomalies } from '../utils/samplingEngine';
 import { Upload, CheckCircle2, AlertCircle, ShieldCheck, BookOpen, Sigma, PlayCircle, StopCircle, Calculator, Database, Info, Layers, Target } from 'lucide-react';
 import { t } from '../utils/translations';
@@ -127,7 +128,11 @@ const ResultsStep: React.FC<ResultsStepProps> = ({ results: currentResults, onRe
       return METHOD_PREFIX_MAP[config.method] || config.method.toLowerCase();
   }, [config.method]);
 
-  const limitValue = isAttribute ? (config.tolerableDeviationRate || 5) : (config.tolerableMisstatement || 0);
+  // Tested-of-planned, so a 100% upper limit before testing reads as "no
+  // evidence yet" and not as found deviations.
+  const attrEval = useMemo(() => isAttribute ? evaluateAttribute(currentResults.samplingItems, config.confidenceLevel) : undefined,
+    [isAttribute, currentResults.samplingItems, config.confidenceLevel]);
+  const limitValue = isAttribute ? (config.tolerableDeviationRate ?? 5) : (config.tolerableMisstatement || 0);
   const isExceeded = extrapolation.ub > (isAttribute ? limitValue : limitValue * 1.001);
   const coveragePercent = (currentResults.sampleValue / currentResults.populationValue) * 100;
   // Credits share the key-items list but not the key-items value: they are
@@ -552,7 +557,7 @@ const ResultsStep: React.FC<ResultsStepProps> = ({ results: currentResults, onRe
             <StatCard 
                 label={t('projError', lang)} 
                 value={isAttribute ? `${extrapolation.projected.toFixed(2)}%` : formatMoney(extrapolation.projected)} 
-                subValue={t('projErrorDesc', lang)}
+                subValue={attrEval ? `${t('attrTested', lang)} ${attrEval.tested} / ${attrEval.planned}` : t('projErrorDesc', lang)}
                 icon={<Sigma className="w-4 h-4 text-brand-600" />} 
             />
         )}

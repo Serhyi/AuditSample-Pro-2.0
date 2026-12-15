@@ -2,6 +2,7 @@ import type ExcelJSType from 'exceljs';
 import { Language } from '../types';
 import { t } from '../utils/translations';
 import { formatMoney, methodsSupportingAnomalies, calculateExtrapolation, getEnteredMisstatements } from '../utils/samplingEngine';
+import { evaluateAttribute } from '../statistics/attribute';
 import { parseDateText, parseNumericText, looksLikeDate } from '../utils/cellNormalization';
 import { getExcelDateFormat, isMonthFirstLocale } from '../utils/locale';
 import { METHOD_PREFIX_MAP, getStaticFormula, getCalculationDetails, getDynamicMethodName, getDynamicMethodDescription } from '../components/resultsUtils';
@@ -247,7 +248,11 @@ export async function exportToExcel(
     const projNum = extrapolation.projected;
     const ubNum = extrapolation.ub;
     
+    const attr = isAttribute ? evaluateAttribute(results.samplingItems, config.confidenceLevel) : undefined;
+    const tdr = config.tolerableDeviationRate ?? 5;
     if (isAttribute) {
+        addDetailRow(isUa ? 'Перевірено елементів' : 'Items tested', `${attr!.tested} / ${attr!.planned}`);
+        addDetailRow(isUa ? 'Виявлено відхилень' : 'Deviations found', attr!.deviations, '0');
         // Attribute rates are already percentages, hence the division.
         addDetailRow(isUa ? 'Очікуваний ступінь відхилення' : 'Projected Deviation', projNum / 100, '0.00%');
         addDetailRow(isUa ? 'Максимальна помилка (СУЕВ)' : 'Upper Deviation Bound', ubNum / 100, '0.00%');
@@ -261,13 +266,21 @@ export async function exportToExcel(
     addSectionHeader(isUa ? 'ВИСНОВОК' : 'CONCLUSION', colorDarkBlue);
     let conclusionPrefix = "";
     let conclusionText = "";
-    if (config.method === 'Attribute') {
-      if (ubNum <= config.tolerableMisstatement) {
+    if (config.method === 'Attribute' && !attr!.complete) {
+      // ISA 530: the conclusion rests on the whole planned sample.
+      conclusionPrefix = isUa ? "🟡 ОЦІНКА НЕЗАВЕРШЕНА" : "🟡 EVALUATION INCOMPLETE";
+      conclusionText = isUa
+        ? `Перевірено ${attr!.tested} з ${attr!.planned} відібраних елементів. Висновок щодо ефективності контролю можливий лише після перевірки всієї вибірки.`
+        : `Tested ${attr!.tested} of ${attr!.planned} selected items. A conclusion on control effectiveness requires the whole sample to be tested.`;
+    } else if (config.method === 'Attribute') {
+      // Both sides are rates in %: the tolerable deviation rate, not the
+      // monetary tolerable misstatement.
+      if (ubNum <= tdr) {
         conclusionPrefix = isUa ? "🟢 ДОПУСТИМИЙ РИЗИК" : "🟢 ACCEPTABLE RISK";
-        conclusionText = isUa ? `Верхня межа відхилення (${ubNum.toFixed(2)}%) НЕ ПЕРЕВИЩУЄ допустимий рівень відхилення (${config.tolerableMisstatement}%). Вибірка підтверджує ефективність контролів.` : `Upper deviation bound (${ubNum.toFixed(2)}%) DOES NOT EXCEED tolerable deviation rate (${config.tolerableMisstatement}%). Sample confirms control effectiveness.`;
+        conclusionText = isUa ? `Верхня межа відхилення (${ubNum.toFixed(2)}%) НЕ ПЕРЕВИЩУЄ допустимий рівень відхилення (${tdr}%). Вибірка підтверджує ефективність контролів.` : `Upper deviation bound (${ubNum.toFixed(2)}%) DOES NOT EXCEED tolerable deviation rate (${tdr}%). Sample confirms control effectiveness.`;
       } else {
         conclusionPrefix = isUa ? "🔴 НЕПРИЙНЯТНИЙ РИЗИК" : "🔴 UNACCEPTABLE RISK";
-        conclusionText = isUa ? `Верхня межа відхилення (${ubNum.toFixed(2)}%) ПЕРЕВИЩУЄ допустимий рівень відхилення (${config.tolerableMisstatement}%). Вибірка не підтверджує ефективність контролів.` : `Upper deviation bound (${ubNum.toFixed(2)}%) EXCEEDS tolerable deviation rate (${config.tolerableMisstatement}%). Sample does not confirm control effectiveness.`;
+        conclusionText = isUa ? `Верхня межа відхилення (${ubNum.toFixed(2)}%) ПЕРЕВИЩУЄ допустимий рівень відхилення (${tdr}%). Вибірка не підтверджує ефективність контролів.` : `Upper deviation bound (${ubNum.toFixed(2)}%) EXCEEDS tolerable deviation rate (${tdr}%). Sample does not confirm control effectiveness.`;
       }
     } else if (config.method === 'RiskAssessment') {
         // Only items with an audit value entered say anything about misstatements.
