@@ -1,4 +1,5 @@
 import { SamplingConfig, SamplingResult, Language } from '../types';
+import { attributeSampleSize } from '../statistics/attribute';
 import { DEFAULT_HOLIDAYS, sanitizeHolidays } from '../utils/holidays';
 import { t } from '../utils/translations';
 
@@ -340,9 +341,15 @@ export function getCalculationDetails(config: SamplingConfig, results: SamplingR
         vars[isUa ? 'Кількість відібраних елементів (n):' : 'Sample Size (n):'] = results.samplingItems.length;
         // The upper limit is the Poisson factor for the deviations found over
         // the items actually tested (statistics/attribute.ts).
+        // Binomial basis of the AICPA tables, for both n and the upper limit
+        // (statistics/attribute.ts); k is the expected number of deviations.
+        const tdrP = config.tolerableDeviationRate ?? 5;
+        const edrP = config.expectedDeviationRate ?? 0;
+        let kExp = 0;
+        try { kExp = attributeSampleSize(tdrP, edrP, config.confidenceLevel).expectedDeviations; } catch { /* reported at run time */ }
         subst = isUa
-            ? `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}\nВерхня межа = λ(k; ${config.confidenceLevel}%) / n перевірених, k — кількість відхилень`
-            : `n = −ln(1 − ${config.confidenceLevel}/100) / (${config.tolerableDeviationRate || 5}% − ${config.expectedDeviationRate || 0}%)\nn = ${results.samplingItems.length}\nUpper limit = λ(k; ${config.confidenceLevel}%) / n tested, k = deviations found`;
+            ? `n = найменше n: P(X ≤ ⌈${edrP}% × n⌉; n, ${tdrP}%) ≤ ${100 - config.confidenceLevel}%\nn = ${results.samplingItems.length}, очікуваних відхилень k = ${kExp}\nВерхня межа: p, за якого P(X ≤ k; n перевірених, p) = ${100 - config.confidenceLevel}%, k — знайдені відхилення`
+            : `n = smallest n: P(X ≤ ⌈${edrP}% × n⌉; n, ${tdrP}%) ≤ ${100 - config.confidenceLevel}%\nn = ${results.samplingItems.length}, expected deviations k = ${kExp}\nUpper limit: p such that P(X ≤ k; n tested, p) = ${100 - config.confidenceLevel}%, k = deviations found`;
     } else if (config.method === 'StopOrGo') {
         vars[methodStr] = config.method;
         vars[isUa ? 'Початковий розмір (Етап 1):' : 'Initial Size (Stage 1):'] = config.stopOrGoInitialSize || 50;
@@ -365,7 +372,7 @@ export function getStaticFormula(method: string, lang: string = 'en'): string {
         case 'FixedRandom': return 'n = const';
         case 'Systematic': return 'iₙ = start + (n − 1) × k';
         case 'CVS': return 'n = (Z × σ / E)² / (1 + (Z × σ / E)² / N), E = PM / N';
-        case 'Attribute': return 'n = −ln(1 − C) / (TDR − EDR)';
+        case 'Attribute': return 'n = min n: P(X ≤ ⌈EDR·n⌉; n, TDR) ≤ ROR';
         case 'StopOrGo': return 'n = n1 + n2';
         case 'Benford': return 'P(d) = log10(1 + 1/d), Z > 1.96';
         case 'Pareto': return isUa ? 'Σ|x| ≥ Поріг покриття × BV (за спаданням |x|)' : 'Σ|x| ≥ Coverage × BV (largest first)';

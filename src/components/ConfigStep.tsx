@@ -1,10 +1,11 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { SamplingConfig, Language } from '../types';
 import { RiskPreview } from '../utils/riskSelection';
 import { Settings, Info, Dices, Zap, Check } from 'lucide-react';
 import { t } from '../utils/translations';
 import { formatMoney } from '../utils/samplingEngine';
+import { attributeSampleSize, rorToConfidence } from '../statistics/attribute';
 import { MethodSelector } from './config/MethodSelector';
 import { LicenseState } from '../licensing/LicenseTypes';
 
@@ -86,6 +87,16 @@ const ConfigStep: React.FC<ConfigStepProps> = ({ config, setConfig, totalPopulat
   const showConfidence = config.method === 'MUS' || config.method === 'CVS' || config.method === 'Random';
   const showStopOrGoParams = config.method === 'StopOrGo';
   const showAttributeParams = config.method === 'Attribute';
+  // The size the run will use: ROR from the buttons, AICPA binomial basis.
+  const attrPlan = useMemo(() => {
+      if (!showAttributeParams) return null;
+      try {
+          return attributeSampleSize(config.tolerableDeviationRate ?? 5, config.expectedDeviationRate ?? 0, rorToConfidence(config.riskFactor));
+      } catch (e) {
+          const msg = e instanceof Error ? e.message : '';
+          return { error: msg.includes('below tolerable') ? t('errAttrEdrAboveTdr', lang) : t('errAttrSampleTooLarge', lang) };
+      }
+  }, [showAttributeParams, config.tolerableDeviationRate, config.expectedDeviationRate, config.riskFactor, lang]);
   const showFixedSize = config.method === 'FixedRandom';
   const showSystematic = config.method === 'Systematic';
   const showRiskParams = config.method === 'RiskAssessment';
@@ -371,6 +382,13 @@ const ConfigStep: React.FC<ConfigStepProps> = ({ config, setConfig, totalPopulat
                             <p className="text-[11px] text-slate-400 mt-2 font-medium leading-tight">{t('edrDesc', lang)}</p>
                          </div>
                     </div>
+                    {attrPlan && (
+                        <div className={`text-[12px] font-black px-4 py-2 rounded-xl border flex items-center gap-2 ${'n' in attrPlan ? 'text-brand-700 bg-brand-50 border-brand-100' : 'text-red-700 bg-red-50 border-red-200'}`}>
+                            {'n' in attrPlan
+                                ? <><Check className="w-4 h-4" />{t('attrPlannedSize', lang)} <span className="font-mono">{attrPlan.n}</span> ({t('attrExpectedDev', lang)} <span className="font-mono">{attrPlan.expectedDeviations}</span>)</>
+                                : <><Info className="w-4 h-4" />{attrPlan.error}</>}
+                        </div>
+                    )}
                 </div>
             )}
 
