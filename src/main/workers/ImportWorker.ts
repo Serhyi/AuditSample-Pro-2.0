@@ -4,6 +4,7 @@ import * as fs from 'fs';
 // sampling queries use SQLite strftime()/julianday(), which return NULL for
 // any other format, breaking date-driven methods such as RiskAssessment.
 import { toIsoDate, normalizeCellValue } from '../../utils/cellNormalization';
+import { isFirstTab } from './xlsxSheetOrder';
 
 function parseAmount(val: any): number {
     if (typeof val === 'number') return val;
@@ -280,6 +281,9 @@ async function startTask() {
       
       db.run('COMMIT;');
       stmt.free();
+      // An empty population must fail here, where the cause is visible,
+      // not later as "Population cannot be empty" from the sampling engine.
+      if (inserted === 0) throw new Error('errNoRowsImported');
       
       parentPort?.postMessage({ type: 'progress', pct: 95, stage: 'Creating indices (1/2)...' });
       db.run('CREATE INDEX IF NOT EXISTS idx_abs_amount ON population(ABS(amount));');
@@ -328,6 +332,10 @@ async function startTask() {
 
        let insertedXlsx = 0;
        for await (const worksheet of workbook) {
+           // Import the tab the preview showed, not the first part in the zip.
+           // A sheet that is skipped here is drained by the reader itself.
+           const firstTab = isFirstTab(workbook, worksheet);
+           if (firstTab === false) continue;
            for await (const row of worksheet) {
                // Use the actual row number from the sheet: the streaming reader
                // skips empty rows, so a plain counter would shift positions and
@@ -358,11 +366,14 @@ async function startTask() {
                if (parseCount % 50000 === 0) db.run('COMMIT; BEGIN TRANSACTION;');
                if (parseCount % 10000 === 0) parentPort?.postMessage({ type: 'progress', pct: Math.min(90, 10 + (parseCount / 10000)), stage: `Parsing ${parseCount} rows...` });
            }
-           break; // only first worksheet
+           // Tab order known: this was the first tab, whatever it held.
+           // Unknown: keep going until a sheet yields rows.
+           if (firstTab === true || insertedXlsx > 0) break;
        }
        
        db.run('COMMIT;');
        stmt.free();
+       if (insertedXlsx === 0) throw new Error('errNoRowsImported');
        
        parentPort?.postMessage({ type: 'progress', pct: 95, stage: 'Creating indices (1/2)...' });
        db.run('CREATE INDEX IF NOT EXISTS idx_abs_amount ON population(ABS(amount));');
