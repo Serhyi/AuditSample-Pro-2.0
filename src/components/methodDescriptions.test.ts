@@ -37,12 +37,18 @@ describe('method descriptions follow the code', () => {
     }
   });
 
-  it('no longer claims the attribute size comes from a table', () => {
-    const config = cfg({ method: 'Attribute', tolerableDeviationRate: 5, expectedDeviationRate: 0 });
+  it('describes the attribute size on the binomial basis the code uses', () => {
+    const config = cfg({ method: 'Attribute', confidenceLevel: 95, tolerableDeviationRate: 5, expectedDeviationRate: 1 });
     const r = runSampling(pop, config);
+    expect(r.samplingItems.length).toBe(93);
     const { subst } = getCalculationDetails(config, r, 'ua');
-    expect(subst).toContain('−ln');
-    expect(getStaticFormula('Attribute')).toBe('n = −ln(1 − C) / (TDR − EDR)');
+    expect(subst).toContain('P(X ≤ ⌈1% × n⌉; n, 5%) ≤ 5%');
+    expect(subst).toContain('k = 1');
+    expect(getStaticFormula('Attribute')).toBe('n = min n: P(X ≤ ⌈EDR·n⌉; n, TDR) ≤ ROR');
+    for (const text of [ua.methodologyDetailed, en.methodologyDetailed]) {
+      expect(text).not.toContain('−ln(1 − C) / (TDR − EDR)');
+      expect(text).not.toContain('+ RF) / n');
+    }
   });
 
   it('states the MUS formula on the residual value, not the whole population', () => {

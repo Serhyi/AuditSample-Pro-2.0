@@ -489,6 +489,8 @@ const App: React.FC = () => {
         else if (errorMsg === 'Tolerable misstatement must be positive') errorMsg = t('errTMPositive', lang);
         else if (errorMsg === 'Confidence level must be between 0 and 1') errorMsg = t('errCLBetween01', lang);
         else if (errorMsg === 'Sample count cannot exceed population size') errorMsg = t('errSampleCount', lang);
+        else if (errorMsg.includes('Expected deviation rate must be below tolerable deviation rate')) errorMsg = t('errAttrEdrAboveTdr', lang);
+        else if (errorMsg.includes('Attribute sample size exceeds the limit')) errorMsg = t('errAttrSampleTooLarge', lang);
         setSamplingError(errorMsg);
     } finally {
         setIsProcessing(false);
