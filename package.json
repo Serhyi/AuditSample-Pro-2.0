@@ -23,7 +23,7 @@
     "test:ui": "vitest --ui",
     "coverage": "vitest run --coverage",
     "electron:dev": "npm run build:main && npm run build:worker && concurrently \"npm run dev\" \"wait-on http://localhost:3000 && electron .\"",
-    "dist": "npm run build && electron-builder",
+    "dist": "node scripts/check-release-env.cjs && npm run build && electron-builder",
     "release:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-win.ps1"
   },
   "dependencies": {
