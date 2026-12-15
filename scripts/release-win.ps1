@@ -7,8 +7,12 @@
     - SimplySign Desktop connected
     - electron-builder signing configured in package.json -> build.win (certificateSha1 etc.)
 
-  Usage (from project root, elevated PowerShell):
+  Usage (from project root, elevated PowerShell - not the VS Code terminal,
+  which runs without elevation unless VS Code itself was started elevated):
     npm run release:win
+
+  `npm run dist` on Windows refuses to start unless this script started it
+  (scripts/check-release-env.cjs), so the checks below cannot be bypassed.
 #>
 $ErrorActionPreference = 'Stop'
 
@@ -42,22 +46,44 @@ foreach ($tool in 'vite', 'esbuild', 'electron-builder') {
     }
 }
 
-# 3. Prevent electron-builder from switching to a .pfx file; use the signtool proven to work
+# 3. Remove this version's previous artifacts. A file held by another process
+#    (the app or installer still running, an Explorer preview, an antivirus
+#    scan) would otherwise fail signing minutes into the build with
+#    "The file is being used by another process"; stop here and name it.
+#    Installers of other versions are kept.
+$stale = @()
+$stale += Get-Item (Join-Path $Release 'win-unpacked') -ErrorAction SilentlyContinue
+$stale += Get-ChildItem $Release -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "* $Version.exe" -or $_.Name -like "* $Version.exe.blockmap" }
+foreach ($item in $stale) {
+    try {
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+    } catch {
+        throw ("Cannot remove '{0}': {1}`n" -f $item.FullName, $_.Exception.Message) +
+              "Close AuditSample Pro and its installer, and Explorer windows on the release folder, then run again. " +
+              "To see which process holds it: Resource Monitor -> CPU -> Associated Handles -> search 'AuditSample'."
+    }
+}
+
+# 4. Prevent electron-builder from switching to a .pfx file; use the signtool proven to work
 Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD, Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 $env:SIGNTOOL_PATH = $SignTool
+# Lets `npm run dist` through scripts/check-release-env.cjs.
+$env:AUDITSAMPLE_RELEASE = '1'
 
 Write-Host "Building AuditSample Pro $Version (signed)..." -ForegroundColor Cyan
 
-# 4. Build
+# 5. Build
 Push-Location $Root
 try {
     npm run $BuildCmd
     if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
+    Remove-Item Env:AUDITSAMPLE_RELEASE -ErrorAction SilentlyContinue
 }
 
-# 5. Verify every shipped executable of this version
+# 6. Verify every shipped executable of this version
 $files = @()
 $files += Get-ChildItem (Join-Path $Release 'win-unpacked') -Filter '*.exe' -ErrorAction SilentlyContinue
 $files += Get-ChildItem $Release -Filter "*$Version*.exe" -ErrorAction SilentlyContinue
