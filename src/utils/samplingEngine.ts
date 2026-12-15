@@ -2,7 +2,7 @@ import { TransactionItem, SamplingConfig, SamplingResult, SampledItem, BenfordSt
 import { Mulberry32 } from '../statistics/prng';
 import { formatIsoDate, formatNumber } from '../utils/locale';
 import { getReliabilityFactor, getZScore, getExpansionFactor } from '../statistics/reliabilityFactor';
-import { evaluateAttribute } from '../statistics/attribute';
+import { evaluateAttribute, attributeSampleSize } from '../statistics/attribute';
 import { leadingDigit, benfordStats, anomalousDigits } from '../statistics/benford';
 import { findGrubbsOutliers, grubbsInputFromValues, GrubbsResult, GRUBBS_MAX_OUTLIERS } from '../statistics/grubbs';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, riskCriteriaOptions, evaluateRiskFlags, anyFlag, emptyCounts, RiskFlags, RiskCounts } from './riskSelection';
@@ -508,14 +508,9 @@ export function runSampling(population: TransactionItem[], config: SamplingConfi
             } else if (config.method === 'StopOrGo') {
                 sampleSize = (config.stopOrGoInitialSize || 25) + (config.stopOrGoExpansionSize || 25);
             } else if (config.method === 'Attribute') {
-                // AICPA attribute table approximation: n ≈ -ln(alpha) / TDR
-                // where alpha = 1 − confidence, TDR = tolerable deviation rate.
-                const tdr = (config.tolerableDeviationRate ?? 5) / 100;
-                const edr = (config.expectedDeviationRate ?? 0) / 100;
-                const alphaAttr = 1 - config.confidenceLevel / 100;
-                const rfAttr = -Math.log(alphaAttr); // Poisson RF at zero expected deviations
-                const denominatorAttr = Math.max(tdr - edr, tdr * 0.01);
-                sampleSize = Math.ceil(rfAttr / denominatorAttr);
+                // AICPA binomial tables: smallest n with P(X ≤ ⌈EDR·n⌉; n, TDR) ≤ ROR.
+                sampleSize = attributeSampleSize(config.tolerableDeviationRate ?? 5,
+                    config.expectedDeviationRate ?? 0, config.confidenceLevel).n;
             } else if (config.method === 'CVS' || config.method === 'Random') {
                 // Classical Variables / Random: n = (z × σ / E)² with finite-population correction.
                 // σ is the standard deviation of individual item amounts in the residual population.

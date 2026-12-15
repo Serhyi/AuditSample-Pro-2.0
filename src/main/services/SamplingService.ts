@@ -1,6 +1,6 @@
 import { DatabaseService } from './DatabaseService';
 import { getReliabilityFactor, getZScore, getExpansionFactor } from '../../statistics/reliabilityFactor';
-import { evaluateAttribute } from '../../statistics/attribute';
+import { evaluateAttribute, attributeSampleSize } from '../../statistics/attribute';
 import { Mulberry32 } from '../../statistics/prng';
 import { DEFAULT_HOLIDAYS, sanitizeHolidays, splitHolidays } from '../../utils/holidays';
 import { allocateRiskSample, autoRandomCount, riskReasonLabel, RiskFlags, RiskCounts } from '../../utils/riskSelection';
@@ -516,13 +516,10 @@ export class SamplingService {
         } else if (config.method === 'StopOrGo') {
           sampleSize = (config.stopOrGoInitialSize || 25) + (config.stopOrGoExpansionSize || 25);
         } else if (config.method === 'Attribute') {
-          // AICPA attribute table approximation: n ≈ RF_attr / TDR
-          const tdr = (config.tolerableDeviationRate ?? 5) / 100;
-          const edr = (config.expectedDeviationRate ?? 0) / 100;
-          const alphaAttr = 1 - config.confidenceLevel / 100;
-          const rfAttr = -Math.log(alphaAttr);
-          const denominatorAttr = Math.max(tdr - edr, tdr * 0.01);
-          sampleSize = Math.ceil(rfAttr / denominatorAttr);
+          // AICPA binomial tables: smallest n with P(X ≤ ⌈EDR·n⌉; n, TDR) ≤ ROR.
+          // Mirrors runSampling() in utils/samplingEngine.ts.
+          sampleSize = attributeSampleSize(config.tolerableDeviationRate ?? 5,
+            config.expectedDeviationRate ?? 0, config.confidenceLevel).n;
         } else if (config.method === 'CVS' || config.method === 'Random') {
           // Classical Variables / Random: n = (z × σ / E)² with FPC.
           const z = getZScore(config.confidenceLevel);

@@ -116,7 +116,7 @@ describe('web and packaged engines agree', () => {
     for (const r of [web, exe]) {
       expect(r.trivialCount).toBe(0);
       expect(r.populationSize).toBe(121);    // every non-negative entry
-      expect(r.samplingItems.length).toBe(60); // -ln(0.05) / 5% = 59.9
+      expect(r.samplingItems.length).toBe(59); // AICPA: ROR 5%, TDR 5%, EDR 0%
       // Nothing tested yet: no deviations, no evidence for reliance.
       expect(r.projectedMisstatement).toBe(0);
       expect(r.upperMisstatementBound).toBe(100);
