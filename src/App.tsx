@@ -378,7 +378,9 @@ const App: React.FC = () => {
           setCurrentStep(1);
       } catch (e: any) {
           console.error(e);
-          setSamplingError('Import failed: ' + e.message);
+          setSamplingError(String(e?.message).includes('errNoRowsImported')
+              ? t('errNoRowsImported', lang)
+              : 'Import failed: ' + e.message);
       } finally {
           setIsProcessing(false);
           setImportProgress(null);

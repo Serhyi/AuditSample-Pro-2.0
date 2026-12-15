@@ -304,6 +304,7 @@ export const en = {
   errInvalidProjectFormat: "Invalid project file format",
   errReadProject: "Error reading project file",
   errUnknownSampling: "Unknown error during sampling",
+  errNoRowsImported: "No rows with a non-zero amount were imported. Check that the data is on the first sheet of the workbook, and check the header row and the amount column",
   errFileEmpty: "File is empty",
   errUnknownFileError: "Unknown error reading file",
   errParseCsv: "Error parsing CSV",
