@@ -1,20 +1,90 @@
+
+# ==================================================
+# DEPENDENCIES
+# ==================================================
 node_modules/
+vendor/
+
+# ==================================================
+# BUILD AND DISTRIBUTION
+# ==================================================
 dist/
+build/
+out/
 release/
-.env
-.env.local
 coverage/
+.nyc_output/
+
+# ==================================================
+# ENVIRONMENT AND SECRETS
+# ==================================================
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Certificates and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Credentials
+credentials.json
+secrets.json
+service-account*.json
+
+# ==================================================
+# LOGS AND TEMPORARY FILES
+# ==================================================
 *.log
-# Ignore local Claude Code state, but keep shared skills in the repo.
-# Must exclude the contents (.claude/*) rather than the directory itself —
-# git cannot re-include a path inside an excluded directory.
+logs/
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+
+# ==================================================
+# CLAUDE CODE
+# ==================================================
+
+# Ignore local Claude Code state,
+# but keep shared skills in the repository.
 .claude/*
 !.claude/skills/
 
-# License files
+# Ignore local settings and state
+.claude/settings.local.json
+.claude/worktrees/
+
+# Local Claude instructions
+CLAUDE.local.md
+
+# ==================================================
+# LICENSE FILES
+# ==================================================
 *.asp
 
-# graphify build output: regenerated from the sources by /graphify, and the
-# cache under it is machine-specific. Share the graph through the tool, not
-# through the repository.
+# ==================================================
+# GRAPHIFY
+# ==================================================
+
+# Graphify generated output and machine-specific cache
 graphify-out/
+
+# Generated graph HTML
+/tools/graph/graph.html
+
+# ==================================================
+# IDE AND OPERATING SYSTEM
+# ==================================================
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# VS Code: ignore personal files, keep shared configuration
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
