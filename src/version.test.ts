@@ -26,6 +26,15 @@ describe('the version number has one source', () => {
     expect(JSON.parse(read('metadata.json')).version).toBe(packageVersion);
   });
 
+  it('matches the lockfile', () => {
+    // npm writes the version into package-lock.json in two places, and a bump
+    // made by hand reaches neither. Release 2.0.5 shipped with the lock still
+    // on the previous version and needed a follow-up commit to catch up.
+    const lock = JSON.parse(read('package-lock.json'));
+    expect(lock.version).toBe(packageVersion);
+    expect(lock.packages[''].version).toBe(packageVersion);
+  });
+
   it('matches the version the license generator stamps', () => {
     // license-manager.html is opened straight from disk and never bundled,
     // so its constant is maintained by hand - and checked here.
