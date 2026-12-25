@@ -64539,6 +64539,129 @@ function getExpansionFactor(confidenceLevel) {
   }
 }
 
+// src/statistics/distributions.ts
+function logGamma(x) {
+  const c = [
+    76.18009172947146,
+    -86.50532032941678,
+    24.01409824083091,
+    -1.231739572450155,
+    0.001208650973866179,
+    -5395239384953e-18
+  ];
+  let y = x;
+  let tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j++) ser += c[j] / ++y;
+  return -tmp + Math.log(2.5066282746310007 * ser / x);
+}
+function betaContinuedFraction(a, b, x) {
+  const MAX_ITER = 200;
+  const EPS = 3e-14;
+  const FPMIN = 1e-300;
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - qab * x / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= MAX_ITER; m++) {
+    const m2 = 2 * m;
+    let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+    aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < EPS) break;
+  }
+  return h;
+}
+function incompleteBeta(a, b, x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const front = Math.exp(
+    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x)
+  );
+  return x < (a + 1) / (a + b + 2) ? front * betaContinuedFraction(a, b, x) / a : 1 - front * betaContinuedFraction(b, a, 1 - x) / b;
+}
+function studentTCdf(t, df) {
+  if (df <= 0) return NaN;
+  const p = 0.5 * incompleteBeta(df / 2, 0.5, df / (df + t * t));
+  return t > 0 ? 1 - p : p;
+}
+function studentTInv(p, df) {
+  if (p <= 0 || p >= 1 || df <= 0) return NaN;
+  let lo = -1e6;
+  let hi = 1e6;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (studentTCdf(mid, df) < p) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// src/statistics/attribute.ts
+function binomialCdf(k, n, p) {
+  if (k < 0) return 0;
+  if (k >= n || p <= 0) return 1;
+  if (p >= 1) return 0;
+  return incompleteBeta(n - k, k + 1, 1 - p);
+}
+var ATTRIBUTE_MAX_SAMPLE = 5e3;
+function attributeSampleSize(tdrPct, edrPct, confidenceLevel) {
+  const tdr = tdrPct / 100;
+  const edr = Math.max(0, edrPct) / 100;
+  const alpha = 1 - confidenceLevel / 100;
+  if (!(tdr > 0) || edr >= tdr) throw new Error("Expected deviation rate must be below tolerable deviation rate");
+  for (let n = 1; n <= ATTRIBUTE_MAX_SAMPLE; n++) {
+    const k = edr > 0 ? Math.ceil(edr * n - 1e-9) : 0;
+    if (k < n && binomialCdf(k, n, tdr) <= alpha) return { n, expectedDeviations: k };
+  }
+  throw new Error("Attribute sample size exceeds the limit");
+}
+function binomialUpperLimit(deviations, n, confidenceLevel) {
+  if (n <= 0) return 1;
+  const k = Math.max(0, Math.floor(deviations));
+  if (k >= n) return 1;
+  const alpha = 1 - confidenceLevel / 100;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 100; i++) {
+    const mid = (lo + hi) / 2;
+    if (binomialCdf(k, n, mid) > alpha) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+function evaluateAttribute(items, confidenceLevel) {
+  const all = items || [];
+  const tested = all.filter((i) => i.auditedValue !== "" && i.auditedValue !== void 0 && i.auditedValue !== null);
+  const deviations = tested.filter((i) => Math.abs(i.difference || 0) > 1e-3).length;
+  const n = tested.length;
+  return {
+    planned: all.length,
+    tested: n,
+    deviations,
+    rate: n > 0 ? deviations / n * 100 : 0,
+    upper: n > 0 ? binomialUpperLimit(deviations, n, confidenceLevel) * 100 : 100,
+    complete: all.length > 0 && n === all.length
+  };
+}
+
 // src/statistics/prng.ts
 var Mulberry32 = class {
   state;
@@ -64775,81 +64898,6 @@ function anomalousDigits(stats) {
   return stats.digits.filter((d) => d.isAnomaly && d.direction === "over").map((d) => d.digit);
 }
 
-// src/statistics/distributions.ts
-function logGamma(x) {
-  const c = [
-    76.18009172947146,
-    -86.50532032941678,
-    24.01409824083091,
-    -1.231739572450155,
-    0.001208650973866179,
-    -5395239384953e-18
-  ];
-  let y = x;
-  let tmp = x + 5.5;
-  tmp -= (x + 0.5) * Math.log(tmp);
-  let ser = 1.000000000190015;
-  for (let j = 0; j < 6; j++) ser += c[j] / ++y;
-  return -tmp + Math.log(2.5066282746310007 * ser / x);
-}
-function betaContinuedFraction(a, b, x) {
-  const MAX_ITER = 200;
-  const EPS = 3e-14;
-  const FPMIN = 1e-300;
-  const qab = a + b;
-  const qap = a + 1;
-  const qam = a - 1;
-  let c = 1;
-  let d = 1 - qab * x / qap;
-  if (Math.abs(d) < FPMIN) d = FPMIN;
-  d = 1 / d;
-  let h = d;
-  for (let m = 1; m <= MAX_ITER; m++) {
-    const m2 = 2 * m;
-    let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-    d = 1 + aa * d;
-    if (Math.abs(d) < FPMIN) d = FPMIN;
-    c = 1 + aa / c;
-    if (Math.abs(c) < FPMIN) c = FPMIN;
-    d = 1 / d;
-    h *= d * c;
-    aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-    d = 1 + aa * d;
-    if (Math.abs(d) < FPMIN) d = FPMIN;
-    c = 1 + aa / c;
-    if (Math.abs(c) < FPMIN) c = FPMIN;
-    d = 1 / d;
-    const del = d * c;
-    h *= del;
-    if (Math.abs(del - 1) < EPS) break;
-  }
-  return h;
-}
-function incompleteBeta(a, b, x) {
-  if (x <= 0) return 0;
-  if (x >= 1) return 1;
-  const front = Math.exp(
-    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x)
-  );
-  return x < (a + 1) / (a + b + 2) ? front * betaContinuedFraction(a, b, x) / a : 1 - front * betaContinuedFraction(b, a, 1 - x) / b;
-}
-function studentTCdf(t, df) {
-  if (df <= 0) return NaN;
-  const p = 0.5 * incompleteBeta(df / 2, 0.5, df / (df + t * t));
-  return t > 0 ? 1 - p : p;
-}
-function studentTInv(p, df) {
-  if (p <= 0 || p >= 1 || df <= 0) return NaN;
-  let lo = -1e6;
-  let hi = 1e6;
-  for (let i = 0; i < 200; i++) {
-    const mid = (lo + hi) / 2;
-    if (studentTCdf(mid, df) < p) lo = mid;
-    else hi = mid;
-  }
-  return (lo + hi) / 2;
-}
-
 // src/statistics/grubbs.ts
 var GRUBBS_MAX_OUTLIERS = 20;
 function grubbsCriticalValue(n, alpha) {
@@ -65038,7 +65086,7 @@ var SamplingService = class _SamplingService {
     }
     const seed = Math.floor(Number(config.seed)) || 0;
     const tm = Number(config.tolerableMisstatement) || 0;
-    const ctt = Number(config.clearlyTrivialThreshold) || 0;
+    const ctt = config.method === "Attribute" ? 0 : Number(config.clearlyTrivialThreshold) || 0;
     const isAnomalyDisabled = config.anomalyMethod === "None";
     const isMUSKeyExtract = config.method === "MUS" && tm > 0;
     const allowedMethodsForKeyItems = ["Random", "FixedRandom", "CVS"];
@@ -65307,12 +65355,11 @@ var SamplingService = class _SamplingService {
       } else if (config.method === "StopOrGo") {
         sampleSize = (config.stopOrGoInitialSize || 25) + (config.stopOrGoExpansionSize || 25);
       } else if (config.method === "Attribute") {
-        const tdr = (config.tolerableDeviationRate ?? 5) / 100;
-        const edr = (config.expectedDeviationRate ?? 0) / 100;
-        const alphaAttr = 1 - config.confidenceLevel / 100;
-        const rfAttr = -Math.log(alphaAttr);
-        const denominatorAttr = Math.max(tdr - edr, tdr * 0.01);
-        sampleSize = Math.ceil(rfAttr / denominatorAttr);
+        sampleSize = attributeSampleSize(
+          config.tolerableDeviationRate ?? 5,
+          config.expectedDeviationRate ?? 0,
+          config.confidenceLevel
+        ).n;
       } else if (config.method === "CVS" || config.method === "Random") {
         const z = getZScore(config.confidenceLevel);
         const N_rem = popSize - keyItems.length - trivialCount;
@@ -65438,10 +65485,9 @@ var SamplingService = class _SamplingService {
     const basicPrecision = config.method === "MUS" && config.tolerableMisstatement > 0 ? config.tolerableMisstatement : results.samplingInterval * rf;
     let ub = basicPrecision + pm;
     if (config.method === "Attribute") {
-      const errors = (results.samplingItems || []).filter((item) => Math.abs(item.difference || 0) > 1e-3).length;
-      const total = (results.samplingItems || []).length || 1;
-      pm = errors / total * 100;
-      ub = (errors + rf) / total * 100;
+      const attr = evaluateAttribute(results.samplingItems, config.confidenceLevel);
+      pm = attr.rate;
+      ub = attr.upper;
     } else if (["RiskAssessment", "FixedRandom", "Systematic", "Pareto", "Percentile", "Grubbs", "Benford", "StopOrGo"].includes(config.method)) {
       pm = keyMisstatements + (results.samplingItems || []).reduce((acc, item) => acc + (item.difference || 0), 0);
       ub = pm;
